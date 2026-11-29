@@ -2,6 +2,7 @@ package io.app.enclose
 
 import android.app.Application
 import io.app.enclose.data.BackupRepository
+import io.app.enclose.data.CityBoundaries
 import io.app.enclose.data.CityTagger
 import io.app.enclose.data.DemoMode
 import io.app.enclose.data.EncloseDatabase
@@ -66,6 +67,12 @@ class EncloseApp : Application() {
      * call worth making once.
      */
     val cityResolver by lazy { CityResolver(this) }
+
+    /**
+     * City outlines for coverage. Shared so one request queue honours
+     * Nominatim's one-a-second limit however many screens ask.
+     */
+    val cityBoundaries by lazy { CityBoundaries(this) }
 
     /** Everything the app remembers between launches. */
     val settings by lazy { UserSettings(this) }

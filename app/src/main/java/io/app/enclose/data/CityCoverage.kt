@@ -1,7 +1,21 @@
 package io.app.enclose.data
 
 import io.app.enclose.geo.Geo
+import io.app.enclose.geo.GeoClip
+import io.app.enclose.geo.GeoPolygon
 import io.app.enclose.geo.LatLng
+
+/** What a [CityCoverage.percent] is a share of. */
+enum class CoverageBasis {
+    /** The city's real outline, from OpenStreetMap. */
+    CITY_OUTLINE,
+
+    /**
+     * The box around the walker's own claims there — the stand-in until the
+     * outline has been fetched, or when there is none to be had.
+     */
+    CLAIMS_BOX,
+}
 
 /**
  * How much of one city the walker has taken. One of these per city they have
@@ -13,11 +27,32 @@ data class CityCoverage(
     val territoryCount: Int,
     /** Ground the city's claims cover, shared ground counted once — see [Footprint]. */
     val claimedAreaSqMeters: Double,
-    /** Area of the box containing every claim in this city — the denominator. */
+    /**
+     * The denominator: the city's own area when [basis] is
+     * [CoverageBasis.CITY_OUTLINE], else the box containing its claims.
+     */
     val boundingAreaSqMeters: Double,
-    /** [claimedAreaSqMeters] as a share of [boundingAreaSqMeters], 0..100. */
+    /** The claimed share of [boundingAreaSqMeters], 0..100. */
     val percent: Double,
+    val basis: CoverageBasis = CoverageBasis.CLAIMS_BOX,
+    /** The city's outline when [basis] is [CoverageBasis.CITY_OUTLINE]. */
+    val outline: List<GeoPolygon>? = null,
+    /** Claimed ground inside [outline]; equal to [claimedAreaSqMeters] without one. */
+    val claimedInsideSqMeters: Double = claimedAreaSqMeters,
+    /**
+     * The name of the country most of these claims were placed in, blank if none
+     * resolved — with [city], what the outline is looked up by.
+     */
+    val country: String = "",
 ) {
+    /** Ground inside the city still unclaimed; zero without an outline. */
+    val remainingSqMeters: Double
+        get() = if (basis == CoverageBasis.CITY_OUTLINE) {
+            (boundingAreaSqMeters - claimedInsideSqMeters).coerceAtLeast(0.0)
+        } else {
+            0.0
+        }
+
     /**
      * True while the city name is still unknown (offline, or no geocoder). The
      * UI shows these under one translated label; this class carries no text.
@@ -28,9 +63,14 @@ data class CityCoverage(
 /**
  * Turns claims into per-city coverage.
  *
- * Coverage is the ground claimed — shared ground counted once, by [Footprint],
- * since claims are layers and can overlap — as a share of the bounding box of
- * the claims **in that city**. Measuring per city rather than across every
+ * Coverage is the ground claimed inside a city — shared ground counted once,
+ * since claims are layers and can overlap — as a share of **that city's area**,
+ * taken from its real outline when one is known (see [CityBoundaries]). Until
+ * then it falls back to the bounding box of the claims in that city, which is
+ * only a measure of how solidly the walker has filled the ground they roam —
+ * one lone claim reads as 100% — and [CityCoverage.basis] says which it is.
+ *
+ * Per city either way. Measuring per city rather than across every
  * claim is what makes the number mean anything once someone has walked in more
  * than one place: a single box spanning two cities is mostly the countryside
  * between them, so the old whole-collection figure collapsed towards zero the
@@ -40,15 +80,53 @@ data class CityCoverage(
  */
 object Coverage {
 
-    /** Per-city coverage, largest claimed area first. */
-    fun byCity(territories: List<Territory>): List<CityCoverage> =
+    /**
+     * Per-city coverage, largest claimed area first. [outlines] maps a city
+     * name, as claims are grouped under it, to that city's outline; a city with
+     * none is measured against the box around its claims.
+     */
+    fun byCity(
+        territories: List<Territory>,
+        outlines: Map<String, List<GeoPolygon>> = emptyMap(),
+    ): List<CityCoverage> =
         territories
             .groupBy { it.city.trim() }
-            .map { (city, claims) -> coverageFor(city, claims) }
+            .map { (city, claims) -> coverageFor(city, claims, outlines[city]) }
             .sortedByDescending { it.claimedAreaSqMeters }
 
-    private fun coverageFor(city: String, claims: List<Territory>): CityCoverage {
+    /** The country most of [claims] were placed in; blank when none resolved. */
+    fun countryOf(claims: List<Territory>): String =
+        claims.map { it.country.trim() }.filter { it.isNotEmpty() }
+            .groupingBy { it }.eachCount().maxByOrNull { it.value }?.key.orEmpty()
+
+    /** A few points per claim, enough to tell which of several outlines holds them. */
+    fun samplePoints(claims: List<Territory>): List<LatLng> =
+        // The centroid of a crescent-shaped loop can lie outside it, so a point
+        // actually walked goes alongside.
+        claims.flatMap { t -> if (t.ring.isEmpty()) emptyList() else listOf(Geo.centroid(t.ring), t.ring.first()) }
+
+    /** Each claim's geometry as [Footprint] measures it. */
+    fun shapesOf(claims: List<Territory>): List<List<GeoPolygon>> =
+        claims.map { t -> t.polygons.ifEmpty { Territory.polygonsFromRing(t.ring) } }
+
+    private fun coverageFor(city: String, claims: List<Territory>, outline: List<GeoPolygon>?): CityCoverage {
         val claimedArea = Footprint.areaSqMeters(claims)
+        val country = countryOf(claims)
+        if (city.isNotEmpty() && outline != null) {
+            GeoClip.coverageOf(outline, shapesOf(claims))?.let { measured ->
+                return CityCoverage(
+                    city = city,
+                    territoryCount = claims.size,
+                    claimedAreaSqMeters = claimedArea,
+                    boundingAreaSqMeters = measured.areaSqMeters,
+                    percent = measured.percent,
+                    basis = CoverageBasis.CITY_OUTLINE,
+                    outline = outline,
+                    claimedInsideSqMeters = measured.coveredSqMeters,
+                    country = country,
+                )
+            }
+        }
         val boxArea = boundingBoxAreaSqMeters(claims.flatMap { it.ring })
         val percent = if (boxArea > 0.0 && claimedArea > 0.0) {
             (claimedArea / boxArea * 100.0).coerceIn(0.0, 100.0)
@@ -61,6 +139,7 @@ object Coverage {
             claimedAreaSqMeters = claimedArea,
             boundingAreaSqMeters = boxArea,
             percent = percent,
+            country = country,
         )
     }
 

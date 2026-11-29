@@ -83,6 +83,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.graphics.Brush
@@ -93,11 +94,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.app.enclose.data.CityCoverage
+import io.app.enclose.data.CoverageBasis
 import io.app.enclose.export.Backup
 import io.app.enclose.data.CountryStamp
 import io.app.enclose.data.Profile
 import io.app.enclose.ui.theme.PillShape
-import kotlin.math.roundToInt
+
 
 /**
  * Offline profile and lifetime stats. Everything here is derived locally, so it
@@ -107,6 +109,8 @@ import kotlin.math.roundToInt
 @Composable
 fun ProfileScreen(
     onBack: () -> Unit,
+    /** Opens the map of one city's coverage, by the name its claims are grouped under. */
+    onOpenCity: (String) -> Unit = {},
     viewModel: ProfileViewModel = viewModel(),
     /**
      * The same activity-scoped instance the map screen uses — the app's own
@@ -545,6 +549,10 @@ fun ProfileScreen(
     if (showCities && state.stats.cities.isNotEmpty()) {
         CityCoverageSheet(
             cities = state.stats.cities,
+            onOpenCity = { city ->
+                showCities = false
+                onOpenCity(city)
+            },
             onDismiss = { showCities = false },
         )
     }
@@ -784,6 +792,7 @@ private fun CoverageCard(
     top: CityCoverage?,
     onOpenCities: () -> Unit,
 ) {
+    val res = LocalResources.current
     val percent = top?.percent ?: 0.0
     val hasCities = cities.isNotEmpty()
     // Unplaced claims are a group, not a city, so they don't get counted as one.
@@ -836,7 +845,7 @@ private fun CoverageCard(
                 }
                 Spacer(Modifier.width(12.dp))
                 Text(
-                    stringResource(R.string.coverage_percent, percent.roundToInt()),
+                    res.formatPercent(percent),
                     style = MaterialTheme.typography.headlineSmall,
                 )
             }
@@ -851,7 +860,11 @@ private fun CoverageCard(
                 // "there" and "that city" only mean something once a city is
                 // named; before the first claim they refer to nothing.
                 stringResource(
-                    if (top == null) R.string.coverage_explain_empty else R.string.coverage_explain,
+                    when {
+                        top == null -> R.string.coverage_explain_empty
+                        top.basis == CoverageBasis.CITY_OUTLINE -> R.string.coverage_explain
+                        else -> R.string.coverage_explain_estimate
+                    },
                 ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
@@ -885,14 +898,17 @@ private fun CoverageCard(
 /**
  * Every city the walker has claimed in, strongest first.
  *
- * Each city is measured against its own bounding box rather than one box around
- * everything: two cities are mostly the countryside between them, which would
- * drag every percentage towards zero and make travelling look like a loss.
+ * Each city is measured against its own outline (or, until that is known, its
+ * own claims' bounding box) rather than one box around everything: two cities
+ * are mostly the countryside between them, which would drag every percentage
+ * towards zero and make travelling look like a loss. Tapping a named city
+ * opens it on the map with the unclaimed ground picked out.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CityCoverageSheet(
     cities: List<CityCoverage>,
+    onOpenCity: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -922,7 +938,13 @@ private fun CityCoverageSheet(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
-                cities.forEach { city -> CityCoverageRow(city) }
+                cities.forEach { city ->
+                    CityCoverageRow(
+                        city = city,
+                        // Unplaced claims are no one place, so there's no map of them.
+                        onClick = if (city.isUnknown) null else ({ onOpenCity(city.city) }),
+                    )
+                }
             }
 
             if (cities.any { it.isUnknown }) {
@@ -947,14 +969,29 @@ private fun CityCoverage.label(): String =
     if (isUnknown) stringResource(R.string.coverage_unplaced) else city
 
 @Composable
-private fun CityCoverageRow(city: CityCoverage) {
+private fun CityCoverageRow(city: CityCoverage, onClick: (() -> Unit)?) {
     val res = LocalResources.current
     val accent = if (city.isUnknown) {
         MaterialTheme.colorScheme.onSurfaceVariant
     } else {
         MaterialTheme.colorScheme.primary
     }
-    Column(Modifier.fillMaxWidth()) {
+    val clickModifier = if (onClick != null) {
+        Modifier.clickable(
+            onClickLabel = stringResource(R.string.coverage_open_city_map),
+            role = Role.Button,
+            onClick = onClick,
+        )
+    } else {
+        Modifier
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.small)
+            .then(clickModifier)
+            .padding(vertical = 4.dp),
+    ) {
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -977,10 +1014,18 @@ private fun CityCoverageRow(city: CityCoverage) {
             }
             Spacer(Modifier.width(12.dp))
             Text(
-                stringResource(R.string.coverage_percent, city.percent.roundToInt()),
+                res.formatPercent(city.percent),
                 style = MaterialTheme.typography.titleMedium,
                 color = accent,
             )
+            if (onClick != null) {
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
         Spacer(Modifier.height(8.dp))
         ProgressTrack(progress = (city.percent / 100.0).toFloat(), color = accent)
@@ -995,6 +1040,13 @@ private fun CityCoverageRow(city: CityCoverage) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (!city.isUnknown && city.basis == CoverageBasis.CLAIMS_BOX) {
+            Text(
+                stringResource(R.string.coverage_estimate_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+            )
+        }
     }
 }
 

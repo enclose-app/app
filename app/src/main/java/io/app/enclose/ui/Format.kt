@@ -33,6 +33,30 @@ internal fun Resources.formatArea(sqMeters: Double): String =
     else getString(R.string.unit_area_m2, sqMeters.roundToInt())
 
 /**
+ * A coverage share, 0–100, as "34%", "2.4%" or "0.37%": a whole city is big,
+ * and a real share of one is often under a percent, which rounding to a whole
+ * number would show as nothing at all. Anything above zero but below the
+ * smallest step reads "<0.01%" rather than "0%".
+ */
+internal fun Resources.formatPercent(percent: Double): String {
+    val digits = when {
+        percent >= 10.0 || percent <= 0.0 -> 0
+        percent >= 1.0 -> 1
+        else -> 2
+    }
+    if (percent > 0.0 && percent < 0.01) {
+        return getString(R.string.coverage_percent_below, numberText(0.01, 2))
+    }
+    return getString(R.string.coverage_percent, numberText(percent, digits))
+}
+
+private fun Resources.numberText(value: Double, digits: Int): String =
+    java.text.NumberFormat.getNumberInstance(configuration.locales[0]).apply {
+        minimumFractionDigits = 0
+        maximumFractionDigits = digits
+    }.format(value)
+
+/**
  * A coordinate as "37.98380° N, 23.72750° E". Five decimals is about a metre —
  * past the point where more digits say anything a GPS fix can back up.
  */

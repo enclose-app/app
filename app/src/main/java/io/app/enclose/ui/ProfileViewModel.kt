@@ -13,7 +13,12 @@ import io.app.enclose.data.Profile
 import io.app.enclose.data.Territory
 import io.app.enclose.data.VoidedWalk
 import io.app.enclose.data.Walk
+import io.app.enclose.geo.GeoPolygon
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -33,12 +38,35 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
     private val walkRepository = (app as EncloseApp).walkRepository
     private val voidedWalkRepository = (app as EncloseApp).voidedWalkRepository
     private val cityTagger = (app as EncloseApp).cityTagger
+    private val cityBoundaries = (app as EncloseApp).cityBoundaries
+
+    /** City outlines found so far, keyed by the city name claims are grouped under. */
+    private val outlines = MutableStateFlow<Map<String, List<GeoPolygon>>>(emptyMap())
 
     init {
         // Catch up on claims with no city yet — ones walked offline, or made
         // before claims were placed at all. Cities are shown on this screen, so
         // opening it is exactly when it's worth spending the lookups.
         viewModelScope.launch { cityTagger.backfill() }
+        // Fetch each claimed city's outline once its name is known, so its
+        // percentage can be a share of the real city. Re-run whenever the set of
+        // cities changes — a backfill naming a claim adds one.
+        viewModelScope.launch {
+            repository.territories
+                .map { list -> list.filter { it.city.isNotBlank() }.groupBy { it.city.trim() } }
+                .distinctUntilChanged { a, b -> a.keys == b.keys }
+                .collect { byCity ->
+                    for ((city, claims) in byCity) {
+                        if (city in outlines.value) continue
+                        val outline = cityBoundaries.boundary(
+                            city = city,
+                            country = Coverage.countryOf(claims),
+                            claimPoints = Coverage.samplePoints(claims),
+                        ) ?: continue
+                        outlines.update { it + (city to outline) }
+                    }
+                }
+        }
     }
 
     val state: StateFlow<ProfileUiState> =
@@ -47,10 +75,11 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
             repository.territories,
             walkRepository.walks,
             voidedWalkRepository.voidedWalks,
-        ) { profile, territories, walks, voided ->
+            outlines,
+        ) { profile, territories, walks, voided, outlines ->
             ProfileUiState(
                 profile = profile,
-                stats = computeStats(territories, walks),
+                stats = computeStats(territories, walks, outlines),
                 voided = voided,
                 loading = false,
             )
@@ -78,7 +107,11 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { profileRepository.regenerate() }
     }
 
-    private fun computeStats(territories: List<Territory>, walks: List<Walk>): ProfileStats {
+    private fun computeStats(
+        territories: List<Territory>,
+        walks: List<Walk>,
+        outlines: Map<String, List<GeoPolygon>>,
+    ): ProfileStats {
         // Claims are layers and can overlap, so ground walked over twice is
         // counted once rather than added up.
         val totalArea = Footprint.areaSqMeters(territories)
@@ -100,7 +133,7 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
             biggestTerritoryAreaSqMeters = biggest?.areaSqMeters ?: 0.0,
             longestWalkMeters = longestWalk?.perimeterMeters ?: 0.0,
             firstClaimEpochMs = firstClaim,
-            cities = Coverage.byCity(territories),
+            cities = Coverage.byCity(territories, outlines),
             stamps = Passport.stamps(territories),
         )
     }

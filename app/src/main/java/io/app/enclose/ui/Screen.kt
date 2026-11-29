@@ -13,6 +13,9 @@ sealed interface Screen {
     data object Map : Screen
     data object Profile : Screen
     data class TerritoryDetail(val id: String) : Screen
+
+    /** One city's coverage on a map, opened from the profile; back returns there. */
+    data class CityMap(val city: String) : Screen
 }
 
 /**
@@ -25,12 +28,14 @@ val ScreenSaver: Saver<Screen, Any> = listSaver(
             Screen.Map -> listOf(KEY_MAP)
             Screen.Profile -> listOf(KEY_PROFILE)
             is Screen.TerritoryDetail -> listOf(KEY_TERRITORY, screen.id)
+            is Screen.CityMap -> listOf(KEY_CITY_MAP, screen.city)
         }
     },
     restore = { saved ->
         when (saved.firstOrNull()) {
             KEY_PROFILE -> Screen.Profile
             KEY_TERRITORY -> saved.getOrNull(1)?.let { Screen.TerritoryDetail(it) } ?: Screen.Map
+            KEY_CITY_MAP -> (saved.getOrNull(1) as? String)?.let { Screen.CityMap(it) } ?: Screen.Profile
             else -> Screen.Map
         }
     },
@@ -39,3 +44,4 @@ val ScreenSaver: Saver<Screen, Any> = listSaver(
 private const val KEY_MAP = "map"
 private const val KEY_PROFILE = "profile"
 private const val KEY_TERRITORY = "territory"
+private const val KEY_CITY_MAP = "city_map"

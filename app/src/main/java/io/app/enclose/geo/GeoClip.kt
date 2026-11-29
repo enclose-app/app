@@ -16,6 +16,12 @@ import kotlin.math.cos
  * around a reference latitude) so JTS — which is planar — can operate.
  * Accurate at city-walk scale, matching [Geo]'s area math.
  */
+/** How much of an area is covered, both figures in square metres. */
+data class AreaCoverage(val coveredSqMeters: Double, val areaSqMeters: Double) {
+    /** [coveredSqMeters] as a share of [areaSqMeters], 0..100. */
+    val percent: Double get() = (coveredSqMeters / areaSqMeters * 100.0).coerceIn(0.0, 100.0)
+}
+
 object GeoClip {
 
     private const val EARTH_RADIUS_M = 6_371_000.0
@@ -62,12 +68,69 @@ object GeoClip {
         return runCatching { polygon.isValid && !polygon.isEmpty }.getOrDefault(false)
     }
 
+    /**
+     * How much of [area] the [shapes] cover between them, shared ground counted
+     * once, together with [area]'s own size — both in square metres and both
+     * measured in one projection around [area]'s mean latitude, so their ratio
+     * is a true share. Null when [area] can't be built or measures nothing.
+     *
+     * Ground a claim covers outside [area] doesn't count: a loop that strays
+     * over a city line takes only its in-city part from that city.
+     */
+    fun coverageOf(area: List<GeoPolygon>, shapes: List<List<GeoPolygon>>): AreaCoverage? {
+        val lat0 = meanLat(area) ?: return null
+        val boundary = toJts(area, lat0) ?: return null
+        val total = boundary.area
+        if (total <= 0.0) return null
+        val claims = shapes.mapNotNull { toJts(it, lat0) }
+        val covered = runCatching {
+            if (claims.isEmpty()) 0.0 else UnaryUnionOp.union(claims).intersection(boundary).area
+        }.getOrDefault(0.0)
+        return AreaCoverage(coveredSqMeters = covered.coerceIn(0.0, total), areaSqMeters = total)
+    }
+
+    /**
+     * The part of [area] none of [shapes] covers, as a multipolygon in WGS84 —
+     * the ground still to walk. All of [area] when there are no shapes, and
+     * empty when it can't be computed, so a failure never paints a city as
+     * unclaimed that isn't.
+     */
+    fun uncovered(area: List<GeoPolygon>, shapes: List<List<GeoPolygon>>): List<GeoPolygon> {
+        val lat0 = meanLat(area) ?: return emptyList()
+        val boundary = toJts(area, lat0) ?: return emptyList()
+        val claims = shapes.mapNotNull { toJts(it, lat0) }
+        return runCatching {
+            val rest = if (claims.isEmpty()) boundary else boundary.difference(UnaryUnionOp.union(claims))
+            fromJts(rest, lat0)
+        }.getOrDefault(emptyList())
+    }
+
+    private fun meanLat(polygons: List<GeoPolygon>): Double? {
+        val points = polygons.flatten().flatten()
+        return if (points.isEmpty()) null else points.map { it.lat }.average()
+    }
+
     // --- projection ----------------------------------------------------------
 
     private fun project(p: LatLng, lat0: Double): Coordinate = Coordinate(
         EARTH_RADIUS_M * Math.toRadians(p.lng) * cos(Math.toRadians(lat0)),
         EARTH_RADIUS_M * Math.toRadians(p.lat),
     )
+
+    private fun unproject(c: Coordinate, lat0: Double): LatLng = LatLng(
+        lat = Math.toDegrees(c.y / EARTH_RADIUS_M),
+        lng = Math.toDegrees(c.x / (EARTH_RADIUS_M * cos(Math.toRadians(lat0)))),
+    )
+
+    /** Back to WGS84 rings, implicitly closed (the repeated last point dropped). */
+    private fun fromJts(geometry: Geometry, lat0: Double): List<GeoPolygon> =
+        (0 until geometry.numGeometries).mapNotNull { i ->
+            val polygon = geometry.getGeometryN(i) as? Polygon ?: return@mapNotNull null
+            if (polygon.isEmpty) return@mapNotNull null
+            fun ring(r: LinearRing): GeoRing = r.coordinates.dropLast(1).map { unproject(it, lat0) }
+            listOf(ring(polygon.exteriorRing)) +
+                (0 until polygon.numInteriorRing).map { ring(polygon.getInteriorRingN(it)) }
+        }
 
     // --- conversion ----------------------------------------------------------
 

@@ -121,7 +121,80 @@ class CoverageTest {
         assertEquals(0.0, Coverage.byCity(listOf(straightLine))[0].percent, 0.0)
     }
 
+    // --- against the city's real outline -------------------------------------
+
+    @Test
+    fun `with an outline, a lone claim is a share of the city, not of itself`() {
+        // A city ten times the claim's width: the claim is 1% of it.
+        val city = squareOutline(ATHENS.offset(-0.018, -0.018), sizeDeg = 0.04)
+        val claim = square("Athens", ATHENS, sizeDeg = 0.004)
+
+        val coverage = Coverage.byCity(listOf(claim), mapOf("Athens" to city)).single()
+
+        assertEquals(CoverageBasis.CITY_OUTLINE, coverage.basis)
+        assertEquals(1.0, coverage.percent, 0.05)
+        assertEquals(coverage.boundingAreaSqMeters * 0.99, coverage.remainingSqMeters, coverage.boundingAreaSqMeters * 0.001)
+    }
+
+    @Test
+    fun `only the part of a claim inside the city counts towards it`() {
+        // Half the claim hangs over the city's eastern edge.
+        val city = squareOutline(ATHENS, sizeDeg = 0.004)
+        val claim = square("Athens", ATHENS.offset(0.0, 0.002), sizeDeg = 0.004)
+
+        val coverage = Coverage.byCity(listOf(claim), mapOf("Athens" to city)).single()
+
+        assertEquals(50.0, coverage.percent, 0.5)
+        assertEquals(claim.areaSqMeters, coverage.claimedAreaSqMeters, claim.areaSqMeters * 0.01)
+        assertEquals(claim.areaSqMeters * 0.5, coverage.claimedInsideSqMeters, claim.areaSqMeters * 0.01)
+    }
+
+    @Test
+    fun `a city without an outline keeps the box estimate and says so`() {
+        val coverage = Coverage.byCity(
+            listOf(square("Athens", ATHENS, 0.004), square("Berlin", BERLIN, 0.004)),
+            mapOf("Berlin" to squareOutline(BERLIN, sizeDeg = 0.04)),
+        )
+
+        assertEquals(CoverageBasis.CLAIMS_BOX, coverage.first { it.city == "Athens" }.basis)
+        assertEquals(100.0, coverage.first { it.city == "Athens" }.percent, 0.5)
+        assertEquals(CoverageBasis.CITY_OUTLINE, coverage.first { it.city == "Berlin" }.basis)
+    }
+
+    @Test
+    fun `what is left of a city is its outline less the claims`() {
+        val city = squareOutline(ATHENS, sizeDeg = 0.004)
+        val claim = square("Athens", ATHENS, sizeDeg = 0.002)
+
+        val left = io.app.enclose.geo.GeoClip.uncovered(city, Coverage.shapesOf(listOf(claim)))
+
+        val cityArea = io.app.enclose.geo.Geo.areaOfPolygons(city)
+        assertEquals(cityArea * 0.75, io.app.enclose.geo.Geo.areaOfPolygons(left), cityArea * 0.01)
+    }
+
+    @Test
+    fun `the country is the one most claims were placed in`() {
+        val claims = listOf(
+            square("Athens", ATHENS, 0.001).copy(country = "Greece"),
+            square("Athens", ATHENS.offset(0.01, 0.0), 0.001).copy(country = "Greece"),
+            square("Athens", ATHENS.offset(0.02, 0.0), 0.001).copy(country = ""),
+        )
+
+        assertEquals("Greece", Coverage.countryOf(claims))
+    }
+
     // --- helpers -------------------------------------------------------------
+
+    private fun squareOutline(at: LatLng, sizeDeg: Double) = listOf(
+        listOf(
+            listOf(
+                at,
+                LatLng(at.lat, at.lng + sizeDeg),
+                LatLng(at.lat + sizeDeg, at.lng + sizeDeg),
+                LatLng(at.lat + sizeDeg, at.lng),
+            ),
+        ),
+    )
 
     private fun LatLng.offset(dLat: Double, dLng: Double) = LatLng(lat + dLat, lng + dLng)
 

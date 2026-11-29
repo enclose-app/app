@@ -649,10 +649,24 @@ card seeds from the stored `city` so an offline visit still says something, then
 only ever *adds* to it from the live lookup.
 
 The profile screen's headline percentage is **per city** (`Coverage.byCity`,
-pure and unit-tested in `CoverageTest`): claimed ground — shared ground counted
-once, by `Footprint` — over the bounding box of that city's claims. Measuring across all claims at once — as it did originally —
-collapses towards zero the moment someone walks in a second city, because the
-box between two cities is mostly countryside.
+pure and unit-tested in `CoverageTest`): claimed ground *inside the city's real
+outline* — union of claims ∩ outline, via `GeoClip.coverageOf` — over the
+outline's area. Outlines come from OpenStreetMap Nominatim (`CityBoundaries`:
+structured search by city + country, picking the result that contains the
+claims — `CityBoundary.pickFromSearch`, pure, tested in `CityBoundaryTest` —
+else a `reverse` at zoom 10 under the claims). One request at a time, ≥1.1 s
+apart, app User-Agent; cached as GeoJSON files in `filesDir/city_boundaries`
+(reference data: not Room, not backed up); a miss is retried after a week, a
+network failure on the next visit. Only names and at most one centre
+coordinate are sent, never a walk. Until an outline is known, a city falls back
+to the old measure — claimed ground over the bounding box of its claims —
+and `CityCoverage.basis` (`CLAIMS_BOX`) makes the UI label it an estimate.
+Measuring across all claims at once collapses towards zero the moment someone
+walks in a second city, which is why it is per city either way.
+
+Tapping a city in the coverage sheet opens `Screen.CityMap` (`CityMapScreen`):
+the outline dashed, claims in their colours, and the unclaimed remainder
+(`GeoClip.uncovered`) filled — "what am I missing". Back returns to the profile.
 
 ### Remembered preferences
 

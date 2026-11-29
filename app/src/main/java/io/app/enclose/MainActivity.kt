@@ -42,6 +42,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.app.enclose.data.SnapDisplay
 import io.app.enclose.tracking.TrackingManager
+import io.app.enclose.ui.CityMapScreen
 import io.app.enclose.ui.EncloseViewModel
 import io.app.enclose.ui.FloatingWalkCard
 import io.app.enclose.ui.LocationReadiness
@@ -228,7 +229,10 @@ class MainActivity : ComponentActivity() {
                 }
 
                 // System back returns to the map from any sub-screen.
-                BackHandler(enabled = screen != Screen.Map) { screen = Screen.Map }
+                BackHandler(enabled = screen != Screen.Map) {
+                    // A city map is opened from the profile, so back goes there.
+                    screen = if (screen is Screen.CityMap) Screen.Profile else Screen.Map
+                }
 
                 AnimatedContent(
                     targetState = screen,
@@ -282,6 +286,12 @@ class MainActivity : ComponentActivity() {
 
                         Screen.Profile -> ProfileScreen(
                             onBack = { screen = Screen.Map },
+                            onOpenCity = { city -> screen = Screen.CityMap(city) },
+                        )
+
+                        is Screen.CityMap -> CityMapScreen(
+                            city = current.city,
+                            onBack = { screen = Screen.Profile },
                         )
 
                         is Screen.TerritoryDetail -> TerritoryDetailScreen(

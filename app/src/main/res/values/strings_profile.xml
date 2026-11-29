@@ -25,10 +25,14 @@
     <!-- Card title before any claim has a city. -->
     <string name="coverage_region_title">Region filled in</string>
     <string name="coverage_filled_in">Filled in</string>
-    <!-- A coverage percentage, 0–100. -->
-    <string name="coverage_percent">%1$d%%</string>
+    <!-- A coverage percentage. %1$s is the number, already formatted for the locale (e.g. "2.4"). -->
+    <string name="coverage_percent">%1$s%%</string>
+    <!-- A coverage share too small to show. %1$s is the smallest step shown, e.g. "0.01". -->
+    <string name="coverage_percent_below">&lt;%1$s%%</string>
     <string name="coverage_explain_empty">Once you claim your first loop, this shows how completely you\'ve filled in the city you walk.</string>
-    <string name="coverage_explain">Your claimed area there as a share of the box that contains your claims in that city — how completely you\'ve taken the ground you roam.</string>
+    <string name="coverage_explain">Your claimed ground as a share of the whole city, measured against its outline on OpenStreetMap.</string>
+    <!-- Shown instead of coverage_explain while the city's outline hasn't been fetched (offline, or none exists). -->
+    <string name="coverage_explain_estimate">Estimated against the area your claims span, until the city\'s outline can be fetched from OpenStreetMap.</string>
     <plurals name="coverage_see_all_cities">
         <item quantity="one">See all %1$d cities</item>
         <item quantity="other">See all %1$d cities</item>
@@ -37,7 +41,11 @@
     <!-- Groups claims whose city hasn't been looked up yet. -->
     <string name="coverage_unplaced">Unplaced claims</string>
     <string name="coverage_sheet_title">Where you\'ve walked</string>
-    <string name="coverage_sheet_subtitle">How much of each city you\'ve filled in.</string>
+    <string name="coverage_sheet_subtitle">How much of each city you\'ve filled in. Tap a city to see what\'s left on the map.</string>
+    <!-- Accessibility click label on a city row in the coverage sheet. -->
+    <string name="coverage_open_city_map">Show what\'s left on the map</string>
+    <!-- Under a city whose % is measured against the box around its claims rather than the city outline. -->
+    <string name="coverage_estimate_note">Estimate — city outline not loaded yet</string>
     <string name="coverage_sheet_unplaced_note">Claims are placed when there\'s a connection. Anything walked offline is named the next time you open this screen.</string>
     <!-- Under each city. %2$s is an area with its unit. -->
     <plurals name="coverage_city_detail">
@@ -124,4 +132,15 @@
     <string name="edit_name_last">Last name</string>
     <string name="edit_name_save">Save</string>
     <string name="edit_name_cancel">Cancel</string>
+
+    <!-- The city coverage map: a city's outline with its unclaimed ground highlighted. -->
+    <string name="city_map_back">Back</string>
+    <!-- Headline under the city name. %1$s is a coverage percentage as formatted by coverage_percent. -->
+    <string name="city_map_claimed">%1$s claimed</string>
+    <!-- %1$s is an area with its unit, e.g. "3.2 km²". -->
+    <string name="city_map_remaining">%1$s left to claim</string>
+    <string name="city_map_legend_claimed">Your claims</string>
+    <string name="city_map_legend_missing">Still unclaimed</string>
+    <string name="city_map_no_outline">This city\'s outline isn\'t available yet, so only your claims are shown. It\'s fetched from OpenStreetMap when there\'s a connection.</string>
+    <string name="city_map_loading">Working out what\'s left…</string>
 </resources>
