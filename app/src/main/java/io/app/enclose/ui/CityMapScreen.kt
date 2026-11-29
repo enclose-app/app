@@ -184,8 +184,18 @@ fun CityMapScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                                LegendChip(outlineColor, stringResource(R.string.city_map_legend_claimed))
-                                LegendChip(missingColor, stringResource(R.string.city_map_legend_missing))
+                                // The claims' own colours, oldest first and each once,
+                                // since that is how the map draws them.
+                                val claimColors = current.claims
+                                    .sortedBy { it.claimedAtEpochMs }
+                                    .map { it.colorHex.uppercase() }
+                                    .distinct()
+                                    .map(::hexColor)
+                                LegendChip(
+                                    claimColors.ifEmpty { listOf(outlineColor) },
+                                    stringResource(R.string.city_map_legend_claimed),
+                                )
+                                LegendChip(listOf(missingColor), stringResource(R.string.city_map_legend_missing))
                             }
                         }
                         else -> Text(
@@ -200,17 +210,25 @@ fun CityMapScreen(
 }
 
 @Composable
-private fun LegendChip(color: Color, label: String) {
+private fun LegendChip(colors: List<Color>, label: String) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            Modifier
-                .size(12.dp)
-                .background(color.copy(alpha = 0.5f), RoundedCornerShape(3.dp)),
-        )
+        // One swatch per colour, capped so a rainbow of claims can't push the
+        // label off the card.
+        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            colors.take(MAX_LEGEND_SWATCHES).forEach { color ->
+                Box(
+                    Modifier
+                        .size(12.dp)
+                        .background(color.copy(alpha = 0.6f), RoundedCornerShape(3.dp)),
+                )
+            }
+        }
         Spacer(Modifier.width(6.dp))
         Text(label, style = MaterialTheme.typography.labelMedium)
     }
 }
+
+private const val MAX_LEGEND_SWATCHES = 6
 
 private const val SRC_MISSING = "city-src-missing"
 private const val SRC_OUTLINE = "city-src-outline"
