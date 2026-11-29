@@ -1,19 +1,39 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample data extraction rules file; uncomment and customize as necessary.
-   See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   for details.
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  What Android may copy off this phone: cloud backup (API 31+, which is every
+  device this app supports) and device-to-device transfer.
+
+  Walk history is location history — where somebody lives and how they move —
+  so this is a list of what to keep, not a list of what to leave out. Once a
+  rule includes anything, nothing else is copied.
+
+  Kept: the claims and walks database, and the settings, so a new phone opens
+  with everything that was walked. Left out:
+    - the demo database and the flag that turns demo mode on (a restored phone
+      must not come up showing someone else's fake walks);
+    - files/: city outlines (data/CityBoundaries.kt) and MapLibre's offline
+      tiles, both reference data that downloads again on demand.
+
+  disableIfNoEncryptionCapabilities: no cloud backup at all from a phone without
+  a screen lock, whose backup Google can't encrypt end to end.
+
+  Pinned by BackupRulesTest. backup_rules.xml says the same for API 30 and below.
 -->
 <data-extraction-rules>
-    <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+    <cloud-backup disableIfNoEncryptionCapabilities="true">
+        <include domain="database" path="." />
+        <exclude domain="database" path="enclose-demo.db" />
+        <exclude domain="database" path="enclose-demo.db-wal" />
+        <exclude domain="database" path="enclose-demo.db-shm" />
+        <include domain="sharedpref" path="." />
+        <exclude domain="sharedpref" path="enclose_demo.xml" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <include domain="database" path="." />
+        <exclude domain="database" path="enclose-demo.db" />
+        <exclude domain="database" path="enclose-demo.db-wal" />
+        <exclude domain="database" path="enclose-demo.db-shm" />
+        <include domain="sharedpref" path="." />
+        <exclude domain="sharedpref" path="enclose_demo.xml" />
     </device-transfer>
-    -->
 </data-extraction-rules>

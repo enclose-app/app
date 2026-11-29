@@ -261,7 +261,13 @@ apps compile against one definition.
 - **Start:** not a message. Android refuses to start location tracking from the
   background, so the watch opens the phone app at `enclose://walk/start` and
   `MainActivity` starts the walk behind the same checks as the Start button
-  (`shouldStartFromWatch`). `enclose://walk/open` opens the app without
+  (`shouldStartFromWatch`). The link is BROWSABLE, so any page or app can open
+  it: with no paired watch connected (`watchConnected`, 2 s timeout, doubt
+  means no) the phone asks "Start a walk?" first (`startLinkAction`). The watch
+  check runs in the activity's `lifecycleScope` and hands the composition a
+  decision (`watchStart`); asked inside a `LaunchedEffect` it was cancelled by
+  the rebuild on a cold start and the Start was lost. Keep it out of there.
+  `enclose://walk/open` opens the app without
   starting — used for a closed loop, which is named and claimed on the phone.
   `trackUriFrom` ignores the `enclose` scheme so neither is mistaken for a GPX.
 - **Ready-to-close buzz:** `StatusListenerService` on the watch buzzes once on
@@ -654,13 +660,30 @@ outline* — union of claims ∩ outline, via `GeoClip.coverageOf` — over the
 outline's area. Outlines come from OpenStreetMap Nominatim (`CityBoundaries`:
 structured search by city + country, picking the result that contains the
 claims — `CityBoundary.pickFromSearch`, pure, tested in `CityBoundaryTest` —
-else a `reverse` at zoom 10 under the claims). One request at a time, ≥1.1 s
-apart, app User-Agent; cached as GeoJSON files in `filesDir/city_boundaries`
-(reference data: not Room, not backed up); a miss is retried after a week, a
-network failure on the next visit. Only names and at most one centre
-coordinate are sent, never a walk. Until an outline is known, a city falls back
-to the old measure — claimed ground over the bounding box of its claims —
-and `CityCoverage.basis` (`CLAIMS_BOX`) makes the UI label it an estimate.
+else a `reverse` at zoom 10 at `CityBoundary.lookupPoint` — the claims' centre
+rounded to 0.01° — whose answer is kept only if its name matches the city,
+`CityBoundary.sameName`). **Opt-in**: nothing is fetched unless
+`UserSettings.cityOutlines` (off by default, carried in backups like
+`snapToPaths`) is on; cached outlines are used either way. When to fetch is
+`BoundaryPolicy` (pure, `BoundaryPolicyTest`): outlines refresh after 90 days,
+a miss after a week, a network failure on the next visit; the city map's
+Refresh forces a fetch. `CityBoundaries` is pure (tested with fakes in
+`CityBoundariesTest`): the outline comes from a `BoundaryProvider`
+(`NominatimBoundaryProvider` — one request at a time, ≥1.1 s apart, app
+User-Agent, 5 MB cap) and is kept by a `BoundaryStore` (`FileBoundaryStore`:
+GeoJSON files in `filesDir/city_boundaries`, written atomically; reference
+data, not Room, excluded from Auto Backup), both wired in `EncloseApp`. It never
+asks while offline (`NetworkStatus`), shares one lookup per city between
+callers, and backs off after failures (`RetryBackoff`; 429 pauses everything;
+a regained connection forgives the rest). Outlines carry their OpenStreetMap
+place id, and `Coverage.byCity` merges names that are one place (the geocoder
+names places in the phone's language at the time) into one row whose
+`CityCoverage.names` the city map gathers claims by. Never a walk is sent. Until an outline is
+known, a city falls back to the old measure — claimed ground over the bounding
+box of its claims — and `CityCoverage.basis` (`CLAIMS_BOX`) marks it an
+estimate; `headlinePercent` is null for it, so the profile headline shows "—"
+rather than an estimate's 100%. `GeoClip.coverageOf` answers null, never 0,
+when it can't measure.
 Measuring across all claims at once collapses towards zero the moment someone
 walks in a second city, which is why it is per city either way.
 
@@ -726,6 +749,21 @@ keeping:
   have given it. A newer *format* version is refused outright (half-restoring an
   unknown shape is worse than not restoring); a newer *schema* is accepted with a
   note saying what may have been dropped.
+- **Verbatim does not mean unchecked.** Every nested geometry string is parsed by
+  `BackupGeometry` before restore: a row whose ring can't be read is left out
+  (`BackupData.damagedRowsSkipped`, reported to the user), a damaged derived
+  shape is cleared. The geometry columns are parsed with `org.json` inside the
+  Flows every screen collects, so one bad row restored used to crash every
+  launch. Belt and braces: the repositories read rows through `readable()`
+  (`data/ReadableRows.kt`), which skips a row that throws instead of crashing.
+  Typed-in fields are checked too: a colour that isn't `#RRGGBB` becomes the
+  default (MapLibre draws a bad one black or not at all), names are capped at
+  200 characters and notes at 10,000.
+
+Android Auto Backup is scoped in `res/xml/data_extraction_rules.xml` (and the
+pre-31 `backup_rules.xml`): the database and preferences only, demo data
+excluded, no files, and cloud backup only where it can be end-to-end encrypted.
+Pinned by `BackupRulesTest` — walk history is location history.
 
 **A restore merges and never deletes**, which follows directly from "nothing the
 user walked for is ever destroyed": wiping first would delete claims walked since
@@ -1050,8 +1088,13 @@ stated rather than hidden: replayed points carry no timestamps, so **a GPX of a
 drive will claim territory**. If a backend or a leaderboard ever lands, this is
 the first hole to close.
 
-Three rules hold the widened path together:
+Four rules hold the widened path together:
 
+- **A track another app sends is only imported once the user confirms it.**
+  `MainActivity` is exported, so any installed app can send a share. Only
+  `content` uris are accepted, never `file` (read with Enclose's own permissions)
+  nor Enclose's own FileProvider — `IncomingTrack`, tested. The in-app picker
+  needs no prompt: the user chose the file.
 - **A GPS walk is never thrown away for an import.** `importGpx` refuses while
   one is running rather than cancelling it (the old KDoc's "in test mode this can
   only be a tapped route" reasoning stopped being true). Another *injected* walk

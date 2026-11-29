@@ -525,6 +525,15 @@ class EncloseViewModel(app: Application) : AndroidViewModel(app) {
     /** False where no matching service is bound, so the switch can be hidden. */
     val snapAvailable: Boolean get() = snapTagger.isAvailable
 
+    /** Whether city outlines may be fetched. See [UserSettings.cityOutlines]. */
+    private val _cityOutlines = MutableStateFlow(settings.cityOutlines)
+    val cityOutlines: StateFlow<Boolean> = _cityOutlines.asStateFlow()
+
+    fun setCityOutlines(enabled: Boolean) {
+        _cityOutlines.value = enabled
+        settings.cityOutlines = enabled
+    }
+
     fun setSnapToPaths(enabled: Boolean) {
         _snapToPaths.value = enabled
         settings.snapToPaths = enabled
@@ -873,6 +882,9 @@ class EncloseViewModel(app: Application) : AndroidViewModel(app) {
                                     )
                                 },
                                 restoreDetail(report),
+                                decoded.data.damagedRowsSkipped.takeIf { it > 0 }?.let {
+                                    res.getQuantityString(R.plurals.restore_damaged_skipped, it, it)
+                                },
                             ).joinToString("\n\n"),
                         )
                     }
@@ -898,6 +910,7 @@ class EncloseViewModel(app: Application) : AndroidViewModel(app) {
         _panelCollapsed.value = settings.panelCollapsed
         _floatingWindow.value = settings.floatingWindow
         _snapToPaths.value = settings.snapToPaths
+        _cityOutlines.value = settings.cityOutlines
         _testMode.value = devToolsAvailable && settings.testMode
         _territorySort.value = runCatching {
             TerritorySort.valueOf(settings.territorySortName ?: "")

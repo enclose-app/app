@@ -3,8 +3,10 @@ package io.app.enclose.data
 import io.app.enclose.export.Json
 import io.app.enclose.geo.LatLng
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -66,7 +68,7 @@ class CityBoundaryTest {
     @Test
     fun `garbage is no outline, not a crash`() {
         assertNull(CityBoundary.pickFromSearch("<html>busy</html>", emptyList()))
-        assertNull(CityBoundary.fromReverse("{\"error\":\"Unable to geocode\"}"))
+        assertNull(CityBoundary.fromReverse("{\"error\":\"Unable to geocode\"}", expectedName = "Strovolos"))
     }
 
     @Test
@@ -78,5 +80,80 @@ class CityBoundaryTest {
         val back = CityBoundary.parseGeometry(Json.parse(text) as Map<String, Any?>)
 
         assertEquals(outline, back)
+    }
+
+    // --- reverse answers must name the city (ENC-COR-001) ----------------------
+
+    private fun reverse(name: String, display: String = "$name, Nicosia District, Cyprus") =
+        """{"name":"$name","display_name":"$display","geojson":{"type":"Polygon",""" +
+            """"coordinates":[[[33.30,35.10],[33.36,35.10],[33.36,35.15],[33.30,35.10]]]}}"""
+
+    @Test
+    fun `a reverse answer for the labelled city is taken`() {
+        assertNotNull(CityBoundary.fromReverse(reverse("Strovolos Municipality"), expectedName = "Strovolos"))
+    }
+
+    @Test
+    fun `a reverse answer for a neighbouring town is refused`() {
+        // Claims labelled "Nicosia" that lie in Strovolos: the old code drew
+        // Strovolos under Nicosia's name and measured against it.
+        assertNull(CityBoundary.fromReverse(reverse("Strovolos Municipality"), expectedName = "Nicosia"))
+    }
+
+    @Test
+    fun `the display name's first part counts when name is missing`() {
+        val text = reverse("", display = "Λευκωσία, Cyprus")
+
+        assertNotNull(CityBoundary.fromReverse(text, expectedName = "Λευκωσία"))
+    }
+
+    @Test
+    fun `names match across case, accents and extra words`() {
+        assertTrue(CityBoundary.sameName("Strovolos", "STROVOLOS municipality"))
+        assertTrue(CityBoundary.sameName("Στρόβολος", "στροβολος"))
+        assertTrue(CityBoundary.sameName("Saint-Étienne", "Saint Etienne"))
+        assertFalse(CityBoundary.sameName("Nicosia", "Strovolos"))
+        assertFalse(CityBoundary.sameName("Nicosia District", "Strovolos"))
+        assertFalse(CityBoundary.sameName("", "Strovolos"))
+    }
+
+    // --- what a reverse lookup sends (ENC-PRIV-001) ---------------------------
+
+    @Test
+    fun `the lookup point is the claims' centre rounded to a kilometre`() {
+        val point = CityBoundary.lookupPoint(listOf(LatLng(35.14567, 33.34891), LatLng(35.14789, 33.35123)))!!
+
+        assertEquals(35.15, point.lat, 1e-9)
+        assertEquals(33.35, point.lng, 1e-9)
+    }
+
+    @Test
+    fun `no claim points, no lookup point`() {
+        assertNull(CityBoundary.lookupPoint(emptyList()))
+    }
+
+    // --- which OpenStreetMap place (ENC-COR-002) ------------------------------
+
+    @Test
+    fun `the place id comes with the outline`() {
+        val text = """[{"osm_type":"relation","osm_id":2307,"geojson":{"type":"Polygon",""" +
+            """"coordinates":[[[33.30,35.10],[33.36,35.10],[33.36,35.15],[33.30,35.10]]]}}]"""
+
+        assertEquals("relation/2307", CityBoundary.placeFromSearch(text, emptyList())!!.placeId)
+    }
+
+    @Test
+    fun `no type or id, no place id`() {
+        assertNull(CityBoundary.placeIdOf(mapOf("osm_id" to 2307L)))
+        assertNull(CityBoundary.placeIdOf(mapOf("osm_type" to "relation")))
+        assertEquals("way/9", CityBoundary.placeIdOf(mapOf("osm_type" to "way", "osm_id" to "9")))
+    }
+
+    @Test
+    fun `Retry-After in seconds is read, a date is not`() {
+        assertEquals(120_000L, NominatimBoundaryProvider.retryAfterMs("120"))
+        assertNull(NominatimBoundaryProvider.retryAfterMs("Wed, 21 Oct 2026 07:28:00 GMT"))
+        assertNull(NominatimBoundaryProvider.retryAfterMs(null))
+        assertNull(NominatimBoundaryProvider.retryAfterMs("-5"))
     }
 }

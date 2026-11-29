@@ -110,6 +110,16 @@ internal fun stepsFromWatch(walk: TrackingManager.WalkState, steps: WatchSteps):
     return steps.intervals.map { StepInterval(StepSource.WATCH, it.fromEpochMs, it.toEpochMs, it.steps) }
 }
 
+/**
+ * True when a paired watch is connected right now. False when none is, when
+ * Play services can't say, or when it takes longer than two seconds to: every
+ * doubt reads as "no watch", the answer that asks before acting.
+ */
+suspend fun watchConnected(context: Context): Boolean =
+    withTimeoutOrNull(2_000L) {
+        runCatching { Wearable.getNodeClient(context).connectedNodes.await() }.getOrNull()
+    }.orEmpty().isNotEmpty()
+
 private suspend fun <T> Task<T>.await(): T = suspendCancellableCoroutine { cont ->
     addOnSuccessListener { cont.resume(it) }
     addOnFailureListener { cont.resumeWithException(it) }

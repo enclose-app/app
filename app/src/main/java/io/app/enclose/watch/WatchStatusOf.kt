@@ -45,3 +45,24 @@ fun watchStatusOf(
  */
 fun shouldStartFromWatch(isTracking: Boolean, testMode: Boolean, canRecord: Boolean): Boolean =
     !isTracking && !testMode && canRecord
+
+/** What the start link does once the app is open. */
+enum class StartLinkAction {
+    /** Start the walk, behind the same checks as the Start button. */
+    START,
+
+    /** Ask "Start a walk?" first. */
+    ASK,
+}
+
+/**
+ * What the start link should do (ENC-SEC-004).
+ *
+ * The link has to be BROWSABLE for the watch's RemoteActivityHelper to deliver
+ * it, which means any web page or app can open it too, and nothing in the
+ * intent says who sent it. With a paired watch connected, the watch's Start is
+ * by far the likely sender and is honoured as it always was; with none, there
+ * is no watch that could have pressed it, so the phone asks first.
+ */
+fun startLinkAction(watchConnected: Boolean): StartLinkAction =
+    if (watchConnected) StartLinkAction.START else StartLinkAction.ASK

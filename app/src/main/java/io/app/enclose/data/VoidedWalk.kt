@@ -150,7 +150,7 @@ class VoidedWalkRepository(private val dao: VoidedWalkDao) {
 
     /** Most recent first. */
     val voidedWalks: Flow<List<VoidedWalk>> =
-        dao.observeAll().map { list -> list.map { it.toDomain() } }
+        dao.observeAll().map { list -> list.readable("kept walk") { it.toDomain() } }
 
     suspend fun save(walk: VoidedWalk) = dao.insertIfAbsent(VoidedWalkEntity.fromDomain(walk))
 

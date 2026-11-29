@@ -34,6 +34,7 @@ data class SettingsSnapshot(
     val territorySortName: String? = null,
     val testMode: Boolean = false,
     val snapToPaths: Boolean = false,
+    val cityOutlines: Boolean = false,
     val panelCollapsed: Boolean = false,
     val floatingWindow: Boolean = false,
     val offlineStyleUrl: String? = null,
@@ -107,6 +108,17 @@ class UserSettings(context: Context) {
     var snapToPaths: Boolean
         get() = prefs.getBoolean(KEY_SNAP_TO_PATHS, false)
         set(value) = prefs.edit { putBoolean(KEY_SNAP_TO_PATHS, value) }
+
+    /**
+     * Whether city outlines may be fetched from OpenStreetMap, so coverage is a
+     * share of the real city. Off by default for the same reason as
+     * [snapToPaths]: a lookup sends a city's name and sometimes a point near
+     * the walker's claims (see [CityBoundaries]), and anything that leaves the
+     * device is asked for. Outlines already fetched are used either way.
+     */
+    var cityOutlines: Boolean
+        get() = prefs.getBoolean(KEY_CITY_OUTLINES, false)
+        set(value) = prefs.edit { putBoolean(KEY_CITY_OUTLINES, value) }
 
     /**
      * Whether the bottom control panel is minimised to a single row.
@@ -228,6 +240,7 @@ class UserSettings(context: Context) {
         territorySortName = territorySortName,
         testMode = testMode,
         snapToPaths = snapToPaths,
+        cityOutlines = cityOutlines,
         panelCollapsed = panelCollapsed,
         floatingWindow = floatingWindow,
         offlineStyleUrl = offlineStyleUrl,
@@ -246,10 +259,10 @@ class UserSettings(context: Context) {
      * loads — and leaving them out would mean a restored phone opens on a world
      * view when the backup knew exactly where its owner walks.
      *
-     * [snapToPaths] is the one that matters most to get right, and it is carried
-     * faithfully in both directions: it is the app's only feature that sends
-     * anything off the device, so a restore must neither turn it on for someone
-     * who had it off, nor quietly turn it off for someone relying on it.
+     * [snapToPaths] and [cityOutlines] matter most to get right, and both are
+     * carried faithfully in both directions: they are the features that send
+     * anything off the device, so a restore must neither turn one on for
+     * someone who had it off, nor quietly turn it off for someone relying on it.
      */
     fun restore(snapshot: SettingsSnapshot) {
         seenIntro = snapshot.seenIntro
@@ -258,6 +271,7 @@ class UserSettings(context: Context) {
         territorySortName = snapshot.territorySortName
         testMode = snapshot.testMode
         snapToPaths = snapshot.snapToPaths
+        cityOutlines = snapshot.cityOutlines
         panelCollapsed = snapshot.panelCollapsed
         floatingWindow = snapshot.floatingWindow
         offlineStyleUrl = snapshot.offlineStyleUrl
@@ -277,6 +291,7 @@ class UserSettings(context: Context) {
         const val KEY_TERRITORY_SORT = "territory_sort"
         const val KEY_TEST_MODE = "test_mode"
         const val KEY_SNAP_TO_PATHS = "snap_to_paths"
+        const val KEY_CITY_OUTLINES = "city_outlines"
         const val KEY_PANEL_COLLAPSED = "panel_collapsed"
         const val KEY_FLOATING_WINDOW = "floating_window"
         const val KEY_OFFLINE_STYLE = "offline_style_url"

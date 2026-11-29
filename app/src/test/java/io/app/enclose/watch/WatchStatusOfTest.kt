@@ -114,4 +114,16 @@ class WatchStatusOfTest {
         assertFalse(shouldStartFromWatch(isTracking = false, testMode = true, canRecord = true))
         assertFalse(shouldStartFromWatch(isTracking = false, testMode = false, canRecord = false))
     }
+
+    // --- the start link, opened by someone else (ENC-SEC-004) ----------------
+
+    @Test
+    fun `with a watch connected the start link starts at once`() {
+        org.junit.Assert.assertEquals(StartLinkAction.START, startLinkAction(watchConnected = true))
+    }
+
+    @Test
+    fun `with no watch to have sent it the start link asks first`() {
+        org.junit.Assert.assertEquals(StartLinkAction.ASK, startLinkAction(watchConnected = false))
+    }
 }

@@ -398,6 +398,23 @@ class BackupTest {
     }
 
     @Test
+    fun `cityOutlines is carried faithfully both ways`() {
+        // Sends data off the device, like snapToPaths: a restore must keep it as it was.
+        val on = full().copy(settings = SettingsSnapshot(cityOutlines = true))
+        val off = full().copy(settings = SettingsSnapshot(cityOutlines = false))
+
+        assertTrue(decodeOk(Backup.encode(on)).data.settings.cityOutlines)
+        assertFalse(decodeOk(Backup.encode(off)).data.settings.cityOutlines)
+    }
+
+    @Test
+    fun `a backup from before city outlines restores with them off`() {
+        val old = Backup.encode(full()).replace("\"cityOutlines\":false,", "")
+
+        assertFalse(decodeOk(old).data.settings.cityOutlines)
+    }
+
+    @Test
     fun `the suggested filename is dated and sorts`() {
         val name = Backup.fileName(1_700_000_000_000)
 
@@ -414,5 +431,123 @@ class BackupTest {
 
         assertTrue(decoded is Backup.Decoded.Failed)
         assertEquals(Backup.Problem.NotJson, (decoded as Backup.Decoded.Failed).problem)
+    }
+
+    // --- damaged geometry (ENC-SEC-001) ---------------------------------------
+    //
+    // Shapes travel as JSON text inside the file and are parsed on every read of
+    // the claims. A damaged one restored would throw in the Flow every screen
+    // collects — a crash on every launch — so decode must keep it out.
+
+    private fun decodeOk(data: BackupData): BackupData {
+        val decoded = Backup.decode(Backup.encode(data), currentSchemaVersion = schema)
+        assertTrue(decoded is Backup.Decoded.Ok)
+        return (decoded as Backup.Decoded.Ok).data
+    }
+
+    @Test
+    fun `a claim whose ring can't be read is left out and counted`() {
+        val data = full().copy(territories = listOf(territory("good"), territory("bad").copy(ringJson = "x")))
+
+        val restored = decodeOk(data)
+
+        assertEquals(listOf("good"), restored.territories.map { it.id })
+        assertEquals(1, restored.damagedRowsSkipped)
+    }
+
+    @Test
+    fun `a ring with a point that isn't a number is damaged`() {
+        val data = full().copy(
+            territories = listOf(territory("bad").copy(ringJson = """[{"lat":"a","lng":23.7}]""")),
+        )
+
+        assertTrue(decodeOk(data).territories.isEmpty())
+    }
+
+    @Test
+    fun `a coordinate out of range is damaged`() {
+        // MapLibre's LatLng throws on a latitude past 90, so this is a crash too.
+        val data = full().copy(
+            territories = listOf(territory("bad").copy(ringJson = """[{"lat":91.0,"lng":23.7}]""")),
+        )
+
+        assertEquals(1, decodeOk(data).damagedRowsSkipped)
+    }
+
+    @Test
+    fun `a damaged derived shape is dropped but the claim is kept`() {
+        val data = full().copy(
+            territories = listOf(territory("t").copy(geometryJson = "{oops", snappedJson = "[1,2]")),
+        )
+
+        val t = decodeOk(data).territories.single()
+
+        assertEquals("[]", t.geometryJson)
+        assertEquals("", t.snappedJson)
+        assertNull(t.snappedAtEpochMs)
+        assertEquals(territory("t").ringJson, t.ringJson)
+        assertEquals(0, decodeOk(data).damagedRowsSkipped)
+    }
+
+    @Test
+    fun `a walk whose loop can't be read is left out, a damaged track only dropped`() {
+        val data = full().copy(
+            walks = listOf(
+                walk("bad").copy(ringJson = "[{]"),
+                walk("track").copy(trackJson = "not json"),
+            ),
+        )
+
+        val restored = decodeOk(data)
+
+        assertEquals(listOf("track"), restored.walks.map { it.id })
+        assertNull(restored.walks.single().trackJson)
+        assertEquals(1, restored.damagedRowsSkipped)
+    }
+
+    @Test
+    fun `a kept walk whose path can't be read is left out`() {
+        val data = full().copy(
+            voidedWalks = full().voidedWalks + full().voidedWalks.first().copy(id = "bad", pathJson = "null"),
+        )
+
+        val restored = decodeOk(data)
+
+        assertFalse(restored.voidedWalks.any { it.id == "bad" })
+        assertEquals(1, restored.damagedRowsSkipped)
+    }
+
+    @Test
+    fun `a sound backup skips nothing`() {
+        assertEquals(0, decodeOk(full()).damagedRowsSkipped)
+    }
+
+    // --- fields typed in elsewhere (ENC-SEC-003) --------------------------------
+
+    @Test
+    fun `a colour that isn't one the app writes falls back to the default`() {
+        listOf("red", "#12345", "#1234567", "#GGGGGG", "", "javascript:alert(1)").forEach { bad ->
+            val data = full().copy(territories = listOf(territory("t").copy(colorHex = bad)))
+
+            assertEquals(bad, io.app.enclose.data.Territory.DEFAULT_COLOR, decodeOk(data).territories.single().colorHex)
+        }
+    }
+
+    @Test
+    fun `a colour the app writes is kept`() {
+        val data = full().copy(territories = listOf(territory("t").copy(colorHex = "#1e88e5")))
+
+        assertEquals("#1e88e5", decodeOk(data).territories.single().colorHex)
+    }
+
+    @Test
+    fun `huge names and notes are cut down`() {
+        val data = full().copy(
+            territories = listOf(territory("t").copy(name = "n".repeat(5_000), notes = "x".repeat(1_000_000))),
+        )
+
+        val t = decodeOk(data).territories.single()
+        assertEquals(200, t.name.length)
+        assertEquals(10_000, t.notes.length)
     }
 }

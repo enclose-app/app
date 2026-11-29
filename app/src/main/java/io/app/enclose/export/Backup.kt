@@ -53,6 +53,12 @@ data class BackupData(
     /** Walks kept without a claim, including the ones the old anti-cheat ended. */
     val voidedWalks: List<VoidedWalkEntity> = emptyList(),
     val settings: SettingsSnapshot = SettingsSnapshot(),
+    /**
+     * Claims and walks in the file whose shape couldn't be read, left out
+     * rather than restored to crash every screen that draws them. See
+     * [BackupGeometry].
+     */
+    val damagedRowsSkipped: Int = 0,
 ) {
     /** Rows that represent walking — what the headline count is about. */
     val walkedRowCount: Int get() = territories.size + walks.size + voidedWalks.size
@@ -185,20 +191,28 @@ object Backup {
 
         val schema = root.int(KEY_SCHEMA, fallback = currentSchemaVersion)
         val progress = root[KEY_PROGRESS].asObject()
+        val territoriesInFile = root.objects(KEY_TERRITORIES).map(::territoryFromMap)
+        val walksInFile = root.objects(KEY_WALKS).map(::walkFromMap)
+        val voidedInFile = root.objects(KEY_VOIDED).map(::voidedWalkFromMap)
+        val territories = territoriesInFile.mapNotNull(::readableTerritory)
+        val walks = walksInFile.mapNotNull(::readableWalk)
+        val voidedWalks = voidedInFile.filter { BackupGeometry.isPoints(it.pathJson) }
         val data = BackupData(
             createdAtEpochMs = root.long(KEY_CREATED),
             appVersionName = root.str(KEY_APP),
             schemaVersion = schema,
-            territories = root.objects(KEY_TERRITORIES).map(::territoryFromMap),
-            walks = root.objects(KEY_WALKS).map(::walkFromMap),
+            territories = territories,
+            walks = walks,
             profile = root[KEY_PROFILE].asObject()?.let(::profileFromMap),
             walkProgress = progress?.let(::progressFromMap),
             walkProgressPoints = progress?.let(::progressPointsFromMap).orEmpty(),
             walkProgressSteps = progress?.let(::progressStepsFromMap).orEmpty(),
             offlineRegions = root.objects(KEY_OFFLINE).map(::offlineRegionFromMap),
             // Absent from files written before the table existed: reads as none.
-            voidedWalks = root.objects(KEY_VOIDED).map(::voidedWalkFromMap),
+            voidedWalks = voidedWalks,
             settings = root[KEY_SETTINGS].asObject()?.let(::settingsFromMap) ?: SettingsSnapshot(),
+            damagedRowsSkipped = (territoriesInFile.size - territories.size) +
+                (walksInFile.size - walks.size) + (voidedInFile.size - voidedWalks.size),
         )
         val newerSchema = if (schema > currentSchemaVersion) {
             NewerSchema(fileSchema = schema, currentSchema = currentSchemaVersion)
@@ -207,6 +221,48 @@ object Backup {
         }
         return Decoded.Ok(data, newerSchema)
     }
+
+    // --- damaged geometry ----------------------------------------------------
+
+    /**
+     * [t] as it can safely be restored, or null when it can't be at all. The
+     * ring is the claim — everything else is derived from it — so a claim
+     * whose ring can't be read is left out. A damaged derived shape is only
+     * dropped: the walked shape is rebuilt from the ring on restore (see
+     * [TerritoryEntity.asWalked]), and a lost snap is simply offered again.
+     */
+    private fun readableTerritory(t: TerritoryEntity): TerritoryEntity? {
+        if (!BackupGeometry.isPoints(t.ringJson)) return null
+        var out = t
+        if (!BackupGeometry.isPolygons(t.geometryJson)) out = out.copy(geometryJson = "[]")
+        if (t.snappedJson.isNotBlank() && !BackupGeometry.isPoints(t.snappedJson)) {
+            out = out.copy(snappedJson = "", snappedAtEpochMs = null)
+        }
+        return out
+    }
+
+    /** As [readableTerritory]: no readable loop, no walk; a damaged track is only dropped. */
+    private fun readableWalk(w: WalkEntity): WalkEntity? {
+        if (!BackupGeometry.isPoints(w.ringJson)) return null
+        val track = w.trackJson
+        return if (track != null && !BackupGeometry.isPoints(track)) w.copy(trackJson = null) else w
+    }
+
+    // --- fields typed in elsewhere ---------------------------------------------
+    //
+    // A backup is a file anyone can edit, and these go places that trust them:
+    // the colour straight into MapLibre's style (which draws a bad one black or
+    // not at all — Compose's own parse falls back, MapLibre's doesn't), the text
+    // into every row read. Checked on the way in, like the geometry.
+
+    /** `#RRGGBB`, the only form the app writes. */
+    private val HEX_COLOR = Regex("^#[0-9A-Fa-f]{6}$")
+
+    /** Far past any name typed in the app; a cap, not a style rule. */
+    private const val MAX_NAME_CHARS = 200
+
+    /** Far past any note typed in the app; keeps one row from holding megabytes. */
+    private const val MAX_NOTES_CHARS = 10_000
 
     // --- territories ---------------------------------------------------------
 
@@ -232,7 +288,7 @@ object Backup {
 
     private fun territoryFromMap(m: Map<String, Any?>): TerritoryEntity = TerritoryEntity(
         id = m.str("id"),
-        name = m.str("name"),
+        name = m.str("name").take(MAX_NAME_CHARS),
         // Blank, not "[]", when absent: TerritoryEntity.toDomain already guards a
         // blank snapped ring, and an empty geometry array is what the rest of the
         // app reads as "nothing to draw" either way.
@@ -241,8 +297,8 @@ object Backup {
         areaSqMeters = m.double("areaSqMeters"),
         perimeterMeters = m.double("perimeterMeters"),
         claimedAtEpochMs = m.long("claimedAtEpochMs"),
-        colorHex = m.str("colorHex", io.app.enclose.data.Territory.DEFAULT_COLOR),
-        notes = m.str("notes"),
+        colorHex = m.str("colorHex").takeIf(HEX_COLOR::matches) ?: io.app.enclose.data.Territory.DEFAULT_COLOR,
+        notes = m.str("notes").take(MAX_NOTES_CHARS),
         city = m.str("city"),
         country = m.str("country"),
         conqueredAtEpochMs = m.longOrNull("conqueredAtEpochMs"),
@@ -443,6 +499,7 @@ object Backup {
         "territorySortName" to s.territorySortName,
         "testMode" to s.testMode,
         "snapToPaths" to s.snapToPaths,
+        "cityOutlines" to s.cityOutlines,
         "panelCollapsed" to s.panelCollapsed,
         "floatingWindow" to s.floatingWindow,
         "offlineStyleUrl" to s.offlineStyleUrl,
@@ -470,6 +527,7 @@ object Backup {
             territorySortName = m.strOrNull("territorySortName"),
             testMode = m.bool("testMode"),
             snapToPaths = m.bool("snapToPaths"),
+            cityOutlines = m.bool("cityOutlines"),
             panelCollapsed = m.bool("panelCollapsed"),
             floatingWindow = m.bool("floatingWindow"),
             offlineStyleUrl = m.strOrNull("offlineStyleUrl"),

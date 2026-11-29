@@ -110,7 +110,7 @@ import io.app.enclose.ui.theme.PillShape
 fun ProfileScreen(
     onBack: () -> Unit,
     /** Opens the map of one city's coverage, by the name its claims are grouped under. */
-    onOpenCity: (String) -> Unit = {},
+    onOpenCity: (CityCoverage) -> Unit = {},
     viewModel: ProfileViewModel = viewModel(),
     /**
      * The same activity-scoped instance the map screen uses — the app's own
@@ -123,6 +123,7 @@ fun ProfileScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val testMode by encloseViewModel.testMode.collectAsStateWithLifecycle()
     val snapToPaths by encloseViewModel.snapToPaths.collectAsStateWithLifecycle()
+    val cityOutlines by encloseViewModel.cityOutlines.collectAsStateWithLifecycle()
     val snapBacklog by encloseViewModel.snapBacklog.collectAsStateWithLifecycle()
     val snappingExisting by encloseViewModel.snappingExisting.collectAsStateWithLifecycle()
     val gpxImport by encloseViewModel.gpxImport.collectAsStateWithLifecycle()
@@ -250,6 +251,7 @@ fun ProfileScreen(
             CoverageCard(
                 cities = stats.cities,
                 top = stats.topCity,
+                outlinesOn = cityOutlines,
                 onOpenCities = { showCities = true },
             )
 
@@ -435,9 +437,9 @@ fun ProfileScreen(
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
                             Text(stringResource(R.string.app_snap_title), style = MaterialTheme.typography.bodyLarge)
-                            // Says plainly that something leaves the device. This
-                            // is the only feature that does, and burying that
-                            // would be the one thing not to do with it.
+                            // Says plainly that something leaves the device. Only
+                            // this and city outlines do, and burying that would
+                            // be the one thing not to do with either.
                             Text(
                                 stringResource(R.string.app_snap_body),
                                 style = MaterialTheme.typography.bodySmall,
@@ -472,6 +474,40 @@ fun ProfileScreen(
                             },
                         )
                     }
+                }
+
+                // Off by default, like snapping: a lookup sends a city's name
+                // and sometimes a rough point near the claims, and the body
+                // says so. Turning it on fetches straight away, so the coverage
+                // card above changes while the switch is still in view.
+                HorizontalDivider(Modifier.padding(vertical = 12.dp))
+
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Filled.LocationCity,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.app_city_outlines_title), style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            stringResource(R.string.app_city_outlines_body),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = cityOutlines,
+                        onCheckedChange = { on ->
+                            encloseViewModel.setCityOutlines(on)
+                            if (on) viewModel.fetchOutlines()
+                        },
+                    )
                 }
 
                 // Not test-mode-only any more: sharing a track into Enclose from
@@ -549,6 +585,7 @@ fun ProfileScreen(
     if (showCities && state.stats.cities.isNotEmpty()) {
         CityCoverageSheet(
             cities = state.stats.cities,
+            outlinesOn = cityOutlines,
             onOpenCity = { city ->
                 showCities = false
                 onOpenCity(city)
@@ -790,10 +827,14 @@ private fun shareVoidedWalk(context: Context, walk: VoidedWalk): String? = runCa
 private fun CoverageCard(
     cities: List<CityCoverage>,
     top: CityCoverage?,
+    /** Whether the City outlines setting is on — what the estimate note says to do. */
+    outlinesOn: Boolean,
     onOpenCities: () -> Unit,
 ) {
     val res = LocalResources.current
-    val percent = top?.percent ?: 0.0
+    // Null until the city's outline is in: the box estimate never headlines.
+    val headline = top?.headlinePercent
+    val percent = headline ?: 0.0
     val hasCities = cities.isNotEmpty()
     // Unplaced claims are a group, not a city, so they don't get counted as one.
     val namedCityCount = cities.count { !it.isUnknown }
@@ -845,7 +886,11 @@ private fun CoverageCard(
                 }
                 Spacer(Modifier.width(12.dp))
                 Text(
-                    res.formatPercent(percent),
+                    if (top != null && headline == null) {
+                        stringResource(R.string.coverage_percent_unmeasured)
+                    } else {
+                        res.formatPercent(percent)
+                    },
                     style = MaterialTheme.typography.headlineSmall,
                 )
             }
@@ -863,6 +908,7 @@ private fun CoverageCard(
                     when {
                         top == null -> R.string.coverage_explain_empty
                         top.basis == CoverageBasis.CITY_OUTLINE -> R.string.coverage_explain
+                        !outlinesOn -> R.string.coverage_explain_outlines_off
                         else -> R.string.coverage_explain_estimate
                     },
                 ),
@@ -908,7 +954,8 @@ private fun CoverageCard(
 @Composable
 private fun CityCoverageSheet(
     cities: List<CityCoverage>,
-    onOpenCity: (String) -> Unit,
+    outlinesOn: Boolean,
+    onOpenCity: (CityCoverage) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -941,8 +988,9 @@ private fun CityCoverageSheet(
                 cities.forEach { city ->
                     CityCoverageRow(
                         city = city,
+                        outlinesOn = outlinesOn,
                         // Unplaced claims are no one place, so there's no map of them.
-                        onClick = if (city.isUnknown) null else ({ onOpenCity(city.city) }),
+                        onClick = if (city.isUnknown) null else ({ onOpenCity(city) }),
                     )
                 }
             }
@@ -969,7 +1017,7 @@ private fun CityCoverage.label(): String =
     if (isUnknown) stringResource(R.string.coverage_unplaced) else city
 
 @Composable
-private fun CityCoverageRow(city: CityCoverage, onClick: (() -> Unit)?) {
+private fun CityCoverageRow(city: CityCoverage, outlinesOn: Boolean, onClick: (() -> Unit)?) {
     val res = LocalResources.current
     val accent = if (city.isUnknown) {
         MaterialTheme.colorScheme.onSurfaceVariant
@@ -1042,7 +1090,7 @@ private fun CityCoverageRow(city: CityCoverage, onClick: (() -> Unit)?) {
         )
         if (!city.isUnknown && city.basis == CoverageBasis.CLAIMS_BOX) {
             Text(
-                stringResource(R.string.coverage_estimate_note),
+                stringResource(estimateNote(outlinesOn)),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
             )
@@ -1092,3 +1140,12 @@ private fun EditNameDialog(
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.edit_name_cancel)) } },
     )
 }
+
+/**
+ * Why a city's figure is only an estimate, as a string resource. With City
+ * outlines off it says what would fix it; with it on, no outline was to be had
+ * — offline, or none in OpenStreetMap. The old single note said "not loaded
+ * yet" for both, which promised an outline that might never come.
+ */
+internal fun estimateNote(outlinesOn: Boolean): Int =
+    if (outlinesOn) R.string.coverage_estimate_note else R.string.coverage_estimate_note_off

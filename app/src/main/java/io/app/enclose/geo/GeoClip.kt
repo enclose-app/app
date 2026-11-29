@@ -76,16 +76,33 @@ object GeoClip {
      *
      * Ground a claim covers outside [area] doesn't count: a loop that strays
      * over a city line takes only its in-city part from that city.
+     *
+     * Null, too, when the overlap can't be measured. Unlike [sharedSqMeters],
+     * no figure here is a safe stand-in: zero would show real claims as 0% of
+     * the city with all of it "left to claim". Null sends the caller back to
+     * its estimate, which says it is one.
      */
-    fun coverageOf(area: List<GeoPolygon>, shapes: List<List<GeoPolygon>>): AreaCoverage? {
+    fun coverageOf(area: List<GeoPolygon>, shapes: List<List<GeoPolygon>>): AreaCoverage? =
+        coverageOf(area, shapes) { claims, boundary -> claims.intersection(boundary).area }
+
+    /**
+     * [coverageOf] with the overlap step passed in. Only tests use this, to
+     * make the step fail: JTS rarely fails on real input, and a fallback that
+     * never runs in a test can quietly stop working.
+     */
+    internal fun coverageOf(
+        area: List<GeoPolygon>,
+        shapes: List<List<GeoPolygon>>,
+        overlapSqMeters: (claims: Geometry, boundary: Geometry) -> Double,
+    ): AreaCoverage? {
         val lat0 = meanLat(area) ?: return null
         val boundary = toJts(area, lat0) ?: return null
         val total = boundary.area
-        if (total <= 0.0) return null
+        if (!total.isFinite() || total <= 0.0) return null
         val claims = shapes.mapNotNull { toJts(it, lat0) }
         val covered = runCatching {
-            if (claims.isEmpty()) 0.0 else UnaryUnionOp.union(claims).intersection(boundary).area
-        }.getOrDefault(0.0)
+            if (claims.isEmpty()) 0.0 else overlapSqMeters(UnaryUnionOp.union(claims), boundary)
+        }.getOrNull()?.takeIf { it.isFinite() } ?: return null
         return AreaCoverage(coveredSqMeters = covered.coerceIn(0.0, total), areaSqMeters = total)
     }
 

@@ -2,6 +2,7 @@ package io.app.enclose.data
 
 import io.app.enclose.geo.LatLng
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -159,6 +160,67 @@ class CoverageTest {
         assertEquals(CoverageBasis.CLAIMS_BOX, coverage.first { it.city == "Athens" }.basis)
         assertEquals(100.0, coverage.first { it.city == "Athens" }.percent, 0.5)
         assertEquals(CoverageBasis.CITY_OUTLINE, coverage.first { it.city == "Berlin" }.basis)
+    }
+
+    @Test
+    fun `an outline that can't be measured falls back to the estimate, not zero`() {
+        // A flat outline has no area to divide by, so GeoClip gives no figure.
+        val flat = listOf(listOf(listOf(ATHENS, ATHENS.offset(0.0, 0.01), ATHENS.offset(0.0, 0.02))))
+
+        val coverage = Coverage.byCity(listOf(square("Athens", ATHENS, 0.004)), mapOf("Athens" to flat)).single()
+
+        assertEquals(CoverageBasis.CLAIMS_BOX, coverage.basis)
+        assertEquals(100.0, coverage.percent, 0.5)
+    }
+
+    @Test
+    fun `the box estimate never headlines`() {
+        // ENC-COR-003: a lone claim's box estimate is 100%, the figure that made
+        // the old headline meaningless.
+        val estimate = Coverage.byCity(listOf(square("Athens", ATHENS, 0.004))).single()
+
+        assertEquals(100.0, estimate.percent, 0.5)
+        assertNull(estimate.headlinePercent)
+    }
+
+    @Test
+    fun `a share of the real city headlines`() {
+        val city = squareOutline(ATHENS.offset(-0.018, -0.018), sizeDeg = 0.04)
+
+        val measured = Coverage.byCity(listOf(square("Athens", ATHENS, 0.004)), mapOf("Athens" to city)).single()
+
+        assertEquals(1.0, measured.headlinePercent!!, 0.05)
+    }
+
+    @Test
+    fun `one place under two names is one city`() {
+        // ENC-COR-002: claims tagged while the phone was in Greek, then in English.
+        val city = squareOutline(ATHENS.offset(-0.018, -0.018), sizeDeg = 0.04)
+        val english = listOf(square("Athens", ATHENS, 0.004), square("Athens", ATHENS.offset(0.01, 0.0), 0.004))
+        val greek = square("Αθήνα", ATHENS.offset(0.0, 0.01), 0.004)
+
+        val coverage = Coverage.byCity(
+            english + greek,
+            outlines = mapOf("Athens" to city, "Αθήνα" to city),
+            placeIds = mapOf("Athens" to "relation/1", "Αθήνα" to "relation/1"),
+        )
+
+        val athens = coverage.single()
+        assertEquals("Athens", athens.city)
+        assertEquals(listOf("Athens", "Αθήνα"), athens.names)
+        assertEquals(3, athens.territoryCount)
+        assertEquals(3.0, athens.percent, 0.1)
+    }
+
+    @Test
+    fun `different places stay apart, and names without a place aren't merged`() {
+        val coverage = Coverage.byCity(
+            listOf(square("Athens", ATHENS, 0.004), square("Αθήνα", ATHENS, 0.004), square("Berlin", BERLIN, 0.004)),
+            placeIds = mapOf("Athens" to "relation/1", "Berlin" to "relation/2"),
+        )
+
+        assertEquals(3, coverage.size)
+        assertTrue(coverage.all { it.names == listOf(it.city) })
     }
 
     @Test

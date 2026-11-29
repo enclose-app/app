@@ -16,6 +16,9 @@ import io.app.enclose.geo.LatLng
  * be unit tested — the network and the files live in
  * [CityBoundaries].
  */
+/** A city's outline, and the OpenStreetMap place it is the outline of (when known). */
+data class CityOutline(val polygons: List<GeoPolygon>, val placeId: String? = null)
+
 object CityBoundary {
 
     /**
@@ -40,18 +43,93 @@ object CityBoundary {
      * same-named town elsewhere — there are a dozen Springfields — from being
      * taken for the one that was walked. With no claim points, the first area.
      */
-    fun pickFromSearch(responseText: String, claimPoints: List<LatLng>): List<GeoPolygon>? {
+    fun pickFromSearch(responseText: String, claimPoints: List<LatLng>): List<GeoPolygon>? =
+        placeFromSearch(responseText, claimPoints)?.polygons
+
+    /** [pickFromSearch], with the OpenStreetMap place it came from. */
+    fun placeFromSearch(responseText: String, claimPoints: List<LatLng>): CityOutline? {
         val results = runCatching { Json.parse(responseText) }.getOrNull().asArray()
-        val areas = results.mapNotNull { parseGeometry(it.asObject()?.get("geojson").asObject()) }
+        val areas = results.mapNotNull { result ->
+            val obj = result.asObject() ?: return@mapNotNull null
+            parseGeometry(obj["geojson"].asObject())?.let { CityOutline(it, placeIdOf(obj)) }
+        }
         if (claimPoints.isEmpty()) return areas.firstOrNull()
-        return areas.firstOrNull { area -> claimPoints.any { Geo.polygonsContain(area, it) } }
+        return areas.firstOrNull { area -> claimPoints.any { Geo.polygonsContain(area.polygons, it) } }
     }
 
-    /** The outline in a Nominatim reverse answer, if it carries one. */
-    fun fromReverse(responseText: String): List<GeoPolygon>? {
-        val result = runCatching { Json.parse(responseText) }.getOrNull().asObject() ?: return null
-        return parseGeometry(result["geojson"].asObject())
+    /**
+     * Which OpenStreetMap object an answer describes, as `"relation/2307"`;
+     * null when the answer doesn't say. Two names for one place (see
+     * [Coverage.byCity]) are told apart by this, not by text.
+     */
+    fun placeIdOf(result: Map<String, Any?>): String? {
+        val type = (result["osm_type"] as? String)?.takeIf { it.isNotBlank() } ?: return null
+        val id = when (val v = result["osm_id"]) {
+            is Long -> v
+            is Double -> v.toLong()
+            is String -> v.toLongOrNull()
+            else -> null
+        } ?: return null
+        return "$type/$id"
     }
+
+    /**
+     * The outline in a Nominatim reverse answer, but only when the place it
+     * names is [expectedName].
+     *
+     * A reverse lookup answers with whatever town-sized area lies under the
+     * point, and the claims' label can disagree with it: the geocoder files
+     * claims in Strovolos under "Nicosia", or under a district or a country.
+     * Taking the answer anyway draws a neighbouring town's outline under the
+     * label's name and measures the claims against it, so an answer for a
+     * differently named place is no outline at all.
+     */
+    fun fromReverse(responseText: String, expectedName: String): List<GeoPolygon>? =
+        placeFromReverse(responseText, expectedName)?.polygons
+
+    /** [fromReverse], with the OpenStreetMap place it came from. */
+    fun placeFromReverse(responseText: String, expectedName: String): CityOutline? {
+        val result = runCatching { Json.parse(responseText) }.getOrNull().asObject() ?: return null
+        val names = listOfNotNull(result["name"] as? String, (result["display_name"] as? String)?.substringBefore(','))
+        if (names.none { sameName(it, expectedName) }) return null
+        return parseGeometry(result["geojson"].asObject())?.let { CityOutline(it, placeIdOf(result)) }
+    }
+
+    /**
+     * True when two place names are the same place's, as far as text can say:
+     * equal once case, accents and punctuation are set aside, or one is the
+     * other plus words like "Municipality" ("Strovolos" and "Strovolos
+     * Municipality").
+     */
+    fun sameName(a: String, b: String): Boolean {
+        val x = words(a)
+        val y = words(b)
+        if (x.isEmpty() || y.isEmpty()) return false
+        return x.containsAll(y) || y.containsAll(x)
+    }
+
+    private fun words(name: String): Set<String> =
+        java.text.Normalizer.normalize(name.lowercase(), java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{M}+"), "")
+            .split(Regex("[^\\p{L}\\p{N}]+"))
+            .filter { it.isNotEmpty() }
+            .toSet()
+
+    /**
+     * The one coordinate a reverse lookup sends: the claims' centre, rounded to
+     * 0.01° (about a kilometre). Enough to land inside the right town; not
+     * enough to point at a front door, which the exact centre of someone's
+     * claims, most of them walked from home, nearly does.
+     */
+    fun lookupPoint(claimPoints: List<LatLng>): LatLng? {
+        if (claimPoints.isEmpty()) return null
+        val centre = Geo.centroid(claimPoints)
+        return LatLng(roundTo(centre.lat), roundTo(centre.lng))
+    }
+
+    private fun roundTo(value: Double): Double = Math.round(value * LOOKUP_GRID) / LOOKUP_GRID
+
+    private const val LOOKUP_GRID = 100.0
 
     /** A multipolygon as a GeoJSON `MultiPolygon`, rings closed per spec. */
     fun toGeoJson(polygons: List<GeoPolygon>): Map<String, Any?> = mapOf(

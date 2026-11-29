@@ -6,6 +6,14 @@
 -->
 <resources>
     <!-- GPX import. -->
+    <!-- Asked before importing a track another app shared into Enclose. -->
+    <!-- A start link opened with no watch connected: any page or app can open it, so the phone asks. -->
+    <string name="start_link_confirm_title">Start a walk?</string>
+    <string name="start_link_confirm_body">Something asked Enclose to start recording a walk. Start only if that was you.</string>
+    <string name="start_link_confirm_action">Start walk</string>
+    <string name="import_confirm_title">Import this track?</string>
+    <string name="import_confirm_body">Another app sent Enclose a GPX track. It will be replayed on the map as a walk, which you can then close to claim it. Only import tracks you meant to share.</string>
+    <string name="import_confirm_action">Import</string>
     <string name="import_title">Importing GPX</string>
     <string name="import_reading">Reading the file…</string>
     <!-- %1$d points replayed so far, of %2$d (the quantity). -->
@@ -88,5 +96,9 @@
     <string name="restore_profile">Your profile and settings came back too.</string>
     <string name="restore_walk_resumed">It also held a walk that was still being recorded — it\'s back, and will carry on from where it stopped the next time you start recording.</string>
     <string name="restore_walk_skipped">It also held an unfinished walk, which was left alone: this device already has one, and overwriting it would lose those points.</string>
+    <plurals name="restore_damaged_skipped">
+        <item quantity="one">%1$d walk in the file was damaged and couldn\'t be read, so it was left out.</item>
+        <item quantity="other">%1$d walks in the file were damaged and couldn\'t be read, so they were left out.</item>
+    </plurals>
     <string name="restore_offline_skipped">Downloaded map areas aren\'t restored — the tiles themselves aren\'t in the file — so they\'ll download again on Wi-Fi.</string>
 </resources>

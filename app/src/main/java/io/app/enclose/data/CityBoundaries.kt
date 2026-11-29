@@ -1,159 +1,148 @@
 package io.app.enclose.data
 
-import android.content.Context
-import android.os.SystemClock
-import android.util.Log
-import io.app.enclose.BuildConfig
-import io.app.enclose.export.Json
-import io.app.enclose.export.asObject
-import io.app.enclose.geo.Geo
-import io.app.enclose.geo.GeoPolygon
 import io.app.enclose.geo.LatLng
-import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
-import java.security.MessageDigest
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 
 /**
  * The outline of each city the walker has claimed in, so coverage can be a
  * share of the real city rather than of the walker's own claims.
  *
- * Outlines come from OpenStreetMap's public Nominatim service, fetched once per
- * city and kept in a file under the app's private storage — they are reference
- * data, re-fetchable at any time, so they stay out of Room and out of backups.
- * What is sent is the city and country name (and, only when a search by name
- * finds nothing that contains the claims, one coordinate at the claims' centre);
- * never a walk or a claim's shape.
+ * This decides *when* to look an outline up and what to answer meanwhile; where
+ * it comes from is a [BoundaryProvider] and where it is kept a [BoundaryStore],
+ * both passed in. No Android types, so every rule here is unit tested with
+ * fakes (`CityBoundariesTest`).
  *
- * Nominatim's usage policy asks for at most one request a second, a User-Agent
- * naming the app, and caching of results; all three are honoured here. Like the
- * geocoder, everything fails quietly: no network leaves the city on its old
- * figure, and a city Nominatim has no outline for is not asked about again for
- * a week.
+ * - **Only with the walker's say-so** ([networkAllowed], the "City outlines"
+ *   setting, off by default). What the provider sends is its business — see
+ *   [NominatimBoundaryProvider]. Outlines already stored are used regardless.
+ * - **Not while offline** ([isOnline]): the answer is what's stored, at once,
+ *   rather than after two network timeouts.
+ * - **How long an answer lasts** is [BoundaryPolicy]; **how long a failure is
+ *   left alone** is [RetryBackoff]. A failure is never stored as "no outline".
+ * - **One lookup per city at a time.** The profile and the city map ask for the
+ *   same city at once; the second waits for the first's answer rather than
+ *   sending its own. The lookup runs in [scope], so a screen closing mid-way
+ *   doesn't throw away an answer the other is waiting for.
+ *
+ * Everything fails quietly, like the geocoder: [onFailure] hears about it, and
+ * the city keeps its old figure.
  */
-class CityBoundaries(context: Context) {
+class CityBoundaries(
+    private val provider: BoundaryProvider,
+    private val store: BoundaryStore,
+    private val networkAllowed: () -> Boolean,
+    private val scope: CoroutineScope,
+    private val isOnline: () -> Boolean = { true },
+    private val now: () -> Long = System::currentTimeMillis,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val backoff: RetryBackoff = RetryBackoff(),
+    private val onFailure: (String, Throwable) -> Unit = { _, _ -> },
+) {
 
-    private val dir = File(context.applicationContext.filesDir, "city_boundaries")
-    private val memory = mutableMapOf<String, List<GeoPolygon>?>()
-    private val requestLock = Mutex()
-    private var lastRequestAt = 0L
+    private val memory = mutableMapOf<String, StoredOutline>()
+    private val inFlight = mutableMapOf<String, Deferred<CityOutline?>>()
 
-    /** The cached outline for [city], or null when there is none on the device. */
-    suspend fun cached(city: String, country: String): List<GeoPolygon>? =
-        withContext(Dispatchers.IO) { readCache(key(city, country))?.polygons }
+    /** The stored outline for [city], never fetched; null when there is none. */
+    suspend fun cached(city: String, country: String): CityOutline? {
+        if (city.isBlank()) return null
+        return withContext(io) { read(city, country)?.outline }
+    }
 
     /**
-     * The outline for [city] in [country], from the cache or else fetched.
-     * [claimPoints] tells same-named places apart. Null when there is no
-     * outline to be had right now.
+     * The outline for [city] in [country]: stored, or else looked up when the
+     * rules allow. [claimPoints] tell same-named places apart. [force] looks up
+     * afresh past a stored answer and past this city's backoff — the walker
+     * asked — but never past the setting, offline, or a rate limit.
      */
-    suspend fun boundary(city: String, country: String, claimPoints: List<LatLng>): List<GeoPolygon>? {
+    suspend fun boundary(
+        city: String,
+        country: String,
+        claimPoints: List<LatLng>,
+        force: Boolean = false,
+    ): CityOutline? {
         if (city.isBlank()) return null
-        val key = key(city, country)
-        return withContext(Dispatchers.IO) {
-            val entry = readCache(key)
-            if (entry != null && (entry.polygons != null || !entry.isStale())) return@withContext entry.polygons
-            val fetched = runCatching { fetch(city, country, claimPoints) }
-                .onFailure { Log.w(TAG, "Boundary lookup failed", it) }
-                // A failure (offline, server busy) is not "no outline": don't
-                // cache it, so the next visit tries again.
-                .getOrElse { return@withContext entry?.polygons }
-            writeCache(key, fetched)
-            fetched
+        val key = FileBoundaryStore.key(city, country)
+        val stored = withContext(io) { read(city, country) }
+        val time = now()
+        val cached = when {
+            stored == null -> BoundaryPolicy.Cached.Nothing
+            stored.outline != null -> BoundaryPolicy.Cached.Outline((time - stored.fetchedAt).coerceAtLeast(0))
+            else -> BoundaryPolicy.Cached.Missing((time - stored.fetchedAt).coerceAtLeast(0))
         }
+        val waiting = if (force) backoff.isRateLimited(time) else backoff.isWaiting(key, time)
+        val canAsk = networkAllowed() && isOnline() && !waiting
+        if (BoundaryPolicy.decide(cached, canAsk, force) == BoundaryPolicy.Action.USE_CACHED) {
+            return stored?.outline
+        }
+        return shared(key) { lookUp(city, country, claimPoints, key, stored) }.await()
     }
 
-    private suspend fun fetch(city: String, country: String, claimPoints: List<LatLng>): List<GeoPolygon>? {
-        val search = buildString {
-            append("$BASE_URL/search?format=jsonv2&polygon_geojson=1&limit=5")
-            append("&polygon_threshold=$POLYGON_THRESHOLD_DEG")
-            append("&city=").append(encode(city))
-            if (country.isNotBlank()) append("&country=").append(encode(country))
-        }
-        CityBoundary.pickFromSearch(get(search), claimPoints)?.let { return it }
+    /** The device came back online: let failed cities be asked again. */
+    fun networkRestored() = backoff.networkRestored()
 
-        // The name the claims are filed under can be a region or a country (see
-        // Place.groupingName), which a city search won't find. Ask instead what
-        // town-sized area sits under the claims.
-        if (claimPoints.isEmpty()) return null
-        val centre = Geo.centroid(claimPoints)
-        val reverse = "$BASE_URL/reverse?format=jsonv2&polygon_geojson=1&zoom=10" +
-            "&polygon_threshold=$POLYGON_THRESHOLD_DEG&lat=${centre.lat}&lon=${centre.lng}"
-        return CityBoundary.fromReverse(get(reverse))
-    }
-
-    /** One request at a time, at least [MIN_REQUEST_GAP_MS] apart. */
-    private suspend fun get(url: String): String = requestLock.withLock {
-        val wait = lastRequestAt + MIN_REQUEST_GAP_MS - SystemClock.elapsedRealtime()
-        if (wait > 0) delay(wait)
-        try {
-            val connection = URL(url).openConnection() as HttpURLConnection
-            connection.connectTimeout = TIMEOUT_MS
-            connection.readTimeout = TIMEOUT_MS
-            connection.setRequestProperty("User-Agent", "Enclose-Android/${BuildConfig.VERSION_NAME}")
-            connection.setRequestProperty("Accept-Language", java.util.Locale.getDefault().toLanguageTag())
-            try {
-                val code = connection.responseCode
-                check(code == HttpURLConnection.HTTP_OK) { "HTTP $code" }
-                connection.inputStream.bufferedReader().use { it.readText() }
-            } finally {
-                connection.disconnect()
+    /**
+     * The lookup already running for [key], or a new one. Started only once it
+     * is in the map: a lookup that finished at once would otherwise take itself
+     * out before going in, and stay there finished — that city never asked
+     * about again. And it takes out only itself, never a newer lookup.
+     */
+    private fun shared(key: String, lookup: suspend () -> CityOutline?): Deferred<CityOutline?> {
+        val job = synchronized(inFlight) {
+            inFlight[key]?.let { return it }
+            lateinit var self: Deferred<CityOutline?>
+            self = scope.async(io, start = CoroutineStart.LAZY) {
+                try {
+                    lookup()
+                } finally {
+                    synchronized(inFlight) { if (inFlight[key] === self) inFlight.remove(key) }
+                }
             }
-        } finally {
-            lastRequestAt = SystemClock.elapsedRealtime()
+            inFlight[key] = self
+            self
         }
+        job.start()
+        return job
     }
 
-    private class Entry(val polygons: List<GeoPolygon>?, val fetchedAt: Long) {
-        fun isStale(): Boolean = System.currentTimeMillis() - fetchedAt > RETRY_MISSING_MS
+    private suspend fun lookUp(
+        city: String,
+        country: String,
+        claimPoints: List<LatLng>,
+        key: String,
+        stored: StoredOutline?,
+    ): CityOutline? {
+        val found = try {
+            provider.lookup(city, country, claimPoints)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: BoundaryLookupFailed) {
+            backoff.failed(key, now(), e.retryAfterMs, e.rateLimited)
+            onFailure("Boundary lookup failed", e)
+            return stored?.outline
+        } catch (e: Exception) {
+            backoff.failed(key, now())
+            onFailure("Boundary lookup failed", e)
+            return stored?.outline
+        }
+        backoff.succeeded(key)
+        val entry = StoredOutline(found, now())
+        synchronized(memory) { memory[key] = entry }
+        runCatching { store.write(city, country, entry) }.onFailure { onFailure("Couldn't cache boundary", it) }
+        return found
     }
 
-    private fun readCache(key: String): Entry? {
-        synchronized(memory) { if (key in memory) return Entry(memory[key], System.currentTimeMillis()) }
-        val file = File(dir, "$key.json")
-        if (!file.exists()) return null
-        val obj = runCatching { Json.parse(file.readText()).asObject() }.getOrNull() ?: return null
-        val polygons = CityBoundary.parseGeometry(obj["geometry"].asObject())
-        val fetchedAt = (obj["fetchedAt"] as? Number)?.toLong() ?: 0L
-        val entry = Entry(polygons, fetchedAt)
-        // A remembered miss is only trusted until it goes stale.
-        if (polygons != null) synchronized(memory) { memory[key] = polygons }
+    private fun read(city: String, country: String): StoredOutline? {
+        val key = FileBoundaryStore.key(city, country)
+        synchronized(memory) { memory[key]?.let { return it } }
+        val entry = runCatching { store.read(city, country) }.getOrNull() ?: return null
+        synchronized(memory) { memory[key] = entry }
         return entry
-    }
-
-    private fun writeCache(key: String, polygons: List<GeoPolygon>?) {
-        if (polygons != null) synchronized(memory) { memory[key] = polygons }
-        runCatching {
-            dir.mkdirs()
-            val body = mapOf(
-                "fetchedAt" to System.currentTimeMillis(),
-                "geometry" to polygons?.let(CityBoundary::toGeoJson),
-            )
-            File(dir, "$key.json").writeText(Json.write(body))
-        }.onFailure { Log.w(TAG, "Couldn't cache boundary", it) }
-    }
-
-    private fun key(city: String, country: String): String {
-        val text = "${city.trim().lowercase()}|${country.trim().lowercase()}"
-        return MessageDigest.getInstance("SHA-1").digest(text.toByteArray())
-            .joinToString("") { "%02x".format(it) }
-    }
-
-    private fun encode(value: String): String = URLEncoder.encode(value.trim(), "UTF-8")
-
-    private companion object {
-        const val TAG = "CityBoundaries"
-        const val BASE_URL = "https://nominatim.openstreetmap.org"
-        /** Simplify outlines to ~10 m: plenty for a city, and far fewer vertices. */
-        const val POLYGON_THRESHOLD_DEG = 0.0001
-        const val MIN_REQUEST_GAP_MS = 1_100L
-        const val TIMEOUT_MS = 15_000
-        const val RETRY_MISSING_MS = 7L * 24 * 60 * 60 * 1000
     }
 }

@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.map
 class WalkRepository(private val dao: WalkDao) {
 
     val walks: Flow<List<Walk>> =
-        dao.observeAll().map { list -> list.map { it.toDomain() } }
+        dao.observeAll().map { list -> list.readable("walk") { it.toDomain() } }
 
     /** Persist a walk the moment its loop closes (claim decided later, if at all). */
     suspend fun saveClosed(walk: Walk) = dao.insertIfAbsent(WalkEntity.fromDomain(walk))
@@ -20,7 +20,7 @@ class WalkRepository(private val dao: WalkDao) {
     /** Persist/replace a walk the user went on to claim as a territory. */
     suspend fun saveClaimed(walk: Walk) = dao.upsert(WalkEntity.fromDomain(walk))
 
-    suspend fun pending(): List<Walk> = dao.pendingSync().map { it.toDomain() }
+    suspend fun pending(): List<Walk> = dao.pendingSync().readable("walk") { it.toDomain() }
 
     suspend fun markSynced(ids: List<String>) = dao.markSynced(ids)
 }

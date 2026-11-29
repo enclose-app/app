@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -32,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -80,14 +82,6 @@ import org.maplibre.geojson.MultiPolygon
 import org.maplibre.geojson.Point
 import org.maplibre.android.geometry.LatLng as MlLatLng
 
-/** What the city map draws, worked out off the main thread. */
-private class CityMapData(
-    val coverage: CityCoverage?,
-    val claims: List<Territory>,
-    /** The city less every claim in it: the ground still to walk. */
-    val missing: List<GeoPolygon>,
-)
-
 /**
  * One city on the map with the ground still unclaimed picked out, opened from
  * a city in the profile's coverage breakdown — the answer to "what am I
@@ -103,25 +97,49 @@ private class CityMapData(
 fun CityMapScreen(
     city: String,
     onBack: () -> Unit,
+    /** Every name this city's claims are filed under; see [CityCoverage.names]. */
+    names: List<String> = listOf(city),
     encloseViewModel: EncloseViewModel = viewModel(),
 ) {
     val res = LocalResources.current
     val app = LocalContext.current.applicationContext as EncloseApp
     val territories by encloseViewModel.territories.collectAsStateWithLifecycle()
     val basemap by encloseViewModel.basemapStyle.collectAsStateWithLifecycle()
+    val outlinesOn by encloseViewModel.cityOutlines.collectAsStateWithLifecycle()
+    // Bumped by Refresh: fetch this city's outline afresh, past the cache.
+    var refreshes by remember { mutableIntStateOf(0) }
 
-    val data by produceState<CityMapData?>(initialValue = null, city, territories) {
-        val claims = territories.filter { it.city.trim() == city }
-        value = withContext(Dispatchers.Default) {
-            val outline = app.cityBoundaries.boundary(
-                city = city,
-                country = Coverage.countryOf(claims),
-                claimPoints = Coverage.samplePoints(claims),
-            )
-            val coverage = Coverage.byCity(claims, outline?.let { mapOf(city to it) } ?: emptyMap())
-                .firstOrNull()
-            val missing = outline?.let { GeoClip.uncovered(it, Coverage.shapesOf(claims)) } ?: emptyList()
-            CityMapData(coverage, claims, missing)
+    // Keyed on this city's claims, compared by value — not on every claim: a
+    // walk claimed in another city re-emits the whole list, and redoing this
+    // city's JTS difference for it would be work with nothing to show.
+    val claims = remember(territories, names) { territories.filter { it.city.trim() in names } }
+    val data by produceState<CityMapData?>(initialValue = null, city, claims, refreshes) {
+        val country = Coverage.countryOf(claims)
+        val refresh = refreshes > 0
+        // What's on the phone first, at once: the claims, and the stored
+        // outline if there is one. A lookup — up to two network timeouts —
+        // only ever updates the screen, never holds it blank. A refresh starts
+        // from the loading card instead, since it's the new answer that's wanted.
+        val stored = if (refresh) null else app.cityBoundaries.cached(city, country)
+        value = if (refresh) {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                CityMapData.of(city, claims, stored?.polygons, lookingUp = outlinesOn && claims.isNotEmpty())
+            }
+        }
+        // No claims (all deleted, or a screen restored after they were):
+        // nothing to tell same-named places apart by, so no lookup at all
+        // rather than one that takes the first Springfield it finds.
+        if (claims.isEmpty()) return@produceState
+        val outline = app.cityBoundaries.boundary(
+            city = city,
+            country = country,
+            claimPoints = Coverage.samplePoints(claims),
+            force = refresh,
+        )
+        if (outline != stored || value?.lookingUp == true || refresh) {
+            value = withContext(Dispatchers.Default) { CityMapData.of(city, claims, outline?.polygons) }
         }
     }
 
@@ -135,6 +153,18 @@ fun CityMapScreen(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.city_map_back),
                         )
+                    }
+                },
+                actions = {
+                    // Only where it can do something: with outlines off nothing
+                    // is fetched, so a refresh would quietly do nothing.
+                    if (outlinesOn) {
+                        IconButton(onClick = { refreshes++ }, enabled = data != null) {
+                            Icon(
+                                Icons.Filled.Refresh,
+                                contentDescription = stringResource(R.string.city_map_refresh),
+                            )
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -169,7 +199,7 @@ fun CityMapScreen(
                     val current = data
                     val coverage = current?.coverage
                     when {
-                        current == null -> {
+                        current == null || current.lookingUp -> {
                             Text(stringResource(R.string.city_map_loading), style = MaterialTheme.typography.bodyMedium)
                             LinearProgressIndicator(Modifier.fillMaxWidth())
                         }
@@ -199,7 +229,9 @@ fun CityMapScreen(
                             }
                         }
                         else -> Text(
-                            stringResource(R.string.city_map_no_outline),
+                            stringResource(
+                                if (outlinesOn) R.string.city_map_no_outline else R.string.city_map_outlines_off,
+                            ),
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }

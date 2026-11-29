@@ -79,8 +79,8 @@
               plain xml far more often than as application/gpx+xml, so a
               correct-but-narrow filter would leave Enclose out of the share
               sheet on exactly the devices this is for. What is shared is only
-              ever read, and anything that isn't a track reports itself as
-              "no track points in that file".
+              ever read, only after the user confirms the import, and anything
+              that isn't a track reports itself as "no track points in that file".
             -->
             <intent-filter android:label="@string/import_gpx_label">
                 <action android:name="android.intent.action.SEND" />
@@ -94,14 +94,15 @@
             <!--
               "Open with" from a file manager. Kept to the GPX type alone: VIEW
               on octet-stream would offer Enclose as a way to open every
-              unrecognised file on the device.
+              unrecognised file on the device. content only, never file: a
+              file path is read with Enclose's own permissions and could name
+              its private files (see IncomingTrack).
             -->
             <intent-filter android:label="@string/import_gpx_label">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="content" />
-                <data android:scheme="file" />
                 <data android:mimeType="application/gpx+xml" />
             </intent-filter>
 

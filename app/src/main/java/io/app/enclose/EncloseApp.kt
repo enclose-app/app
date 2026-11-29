@@ -6,6 +6,9 @@ import io.app.enclose.data.CityBoundaries
 import io.app.enclose.data.CityTagger
 import io.app.enclose.data.DemoMode
 import io.app.enclose.data.EncloseDatabase
+import io.app.enclose.data.FileBoundaryStore
+import io.app.enclose.data.NetworkStatus
+import io.app.enclose.data.NominatimBoundaryProvider
 import io.app.enclose.data.ProfileRepository
 import io.app.enclose.data.SnapTagger
 import io.app.enclose.data.TerritoryRepository
@@ -72,7 +75,20 @@ class EncloseApp : Application() {
      * City outlines for coverage. Shared so one request queue honours
      * Nominatim's one-a-second limit however many screens ask.
      */
-    val cityBoundaries by lazy { CityBoundaries(this) }
+    /** Whether there's a connection; see [NetworkStatus]. */
+    val networkStatus by lazy { NetworkStatus(this, onRestored = { cityBoundaries.networkRestored() }) }
+
+    val cityBoundaries: CityBoundaries by lazy {
+        CityBoundaries(
+            provider = NominatimBoundaryProvider(userAgent = "Enclose-Android/${BuildConfig.VERSION_NAME}"),
+            store = FileBoundaryStore(java.io.File(filesDir, "city_boundaries")),
+            // Read per call, like snapping: the walker can turn it off at any time.
+            networkAllowed = { settings.cityOutlines },
+            scope = applicationScope,
+            isOnline = { networkStatus.online.value },
+            onFailure = { message, error -> android.util.Log.w("CityBoundaries", message, error) },
+        )
+    }
 
     /** Everything the app remembers between launches. */
     val settings by lazy { UserSettings(this) }

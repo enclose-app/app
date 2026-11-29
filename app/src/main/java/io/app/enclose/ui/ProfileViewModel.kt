@@ -5,15 +5,13 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.app.enclose.EncloseApp
 import io.app.enclose.data.CityCoverage
+import io.app.enclose.data.CityOutline
 import io.app.enclose.data.CountryStamp
 import io.app.enclose.data.Coverage
-import io.app.enclose.data.Footprint
-import io.app.enclose.data.Passport
 import io.app.enclose.data.Profile
 import io.app.enclose.data.Territory
 import io.app.enclose.data.VoidedWalk
 import io.app.enclose.data.Walk
-import io.app.enclose.geo.GeoPolygon
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -21,6 +19,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
@@ -41,7 +40,20 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
     private val cityBoundaries = (app as EncloseApp).cityBoundaries
 
     /** City outlines found so far, keyed by the city name claims are grouped under. */
-    private val outlines = MutableStateFlow<Map<String, List<GeoPolygon>>>(emptyMap())
+    private val outlines = MutableStateFlow<Map<String, CityOutline>>(emptyMap())
+    private val networkStatus = (app as EncloseApp).networkStatus
+
+    /** Bumped to look for missing outlines again — see [fetchOutlines]. */
+    private val outlineRequests = MutableStateFlow(0)
+
+    /**
+     * Look again for every city still without an outline. For the moment the
+     * City outlines setting is turned on: until then only cached outlines were
+     * used, and the walker should see the effect without leaving the screen.
+     */
+    fun fetchOutlines() {
+        outlineRequests.update { it + 1 }
+    }
 
     init {
         // Catch up on claims with no city yet — ones walked offline, or made
@@ -52,10 +64,18 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
         // percentage can be a share of the real city. Re-run whenever the set of
         // cities changes — a backfill naming a claim adds one.
         viewModelScope.launch {
-            repository.territories
-                .map { list -> list.filter { it.city.isNotBlank() }.groupBy { it.city.trim() } }
-                .distinctUntilChanged { a, b -> a.keys == b.keys }
-                .collect { byCity ->
+            combine(
+                repository.territories
+                    .map { list -> list.filter { it.city.isNotBlank() }.groupBy { it.city.trim() } }
+                    .distinctUntilChanged { a, b -> a.keys == b.keys },
+                outlineRequests,
+                // Coming back online is a reason to look again: a city whose
+                // lookup failed offline would otherwise wait for the next visit.
+                // Not filtered to "online": offline, the loop still has stored
+                // outlines to load, and CityBoundaries won't try the network.
+                networkStatus.online,
+            ) { byCity, _, _ -> byCity }
+                .collectLatest { byCity ->
                     for ((city, claims) in byCity) {
                         if (city in outlines.value) continue
                         val outline = cityBoundaries.boundary(
@@ -107,36 +127,14 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { profileRepository.regenerate() }
     }
 
+    /** The heavy half of the stats, kept until the claims or outlines change. */
+    private val statsMemo = ProfileStatsMemo()
+
     private fun computeStats(
         territories: List<Territory>,
         walks: List<Walk>,
-        outlines: Map<String, List<GeoPolygon>>,
-    ): ProfileStats {
-        // Claims are layers and can overlap, so ground walked over twice is
-        // counted once rather than added up.
-        val totalArea = Footprint.areaSqMeters(territories)
-        val totalDistance = walks.sumOf { it.perimeterMeters }
-        val totalClimb = walks.sumOf { it.elevationGainMeters }
-        val biggest = territories.maxByOrNull { it.areaSqMeters }
-        val longestWalk = walks.maxByOrNull { it.perimeterMeters }
-        val biggestClimb = walks.maxOfOrNull { it.elevationGainMeters } ?: 0.0
-        val firstClaim = territories.minOfOrNull { it.claimedAtEpochMs }
-
-        return ProfileStats(
-            territoryCount = territories.size,
-            walkCount = walks.size,
-            totalAreaSqMeters = totalArea,
-            totalDistanceMeters = totalDistance,
-            totalElevationGainMeters = totalClimb,
-            biggestClimbMeters = biggestClimb,
-            biggestTerritoryName = biggest?.name,
-            biggestTerritoryAreaSqMeters = biggest?.areaSqMeters ?: 0.0,
-            longestWalkMeters = longestWalk?.perimeterMeters ?: 0.0,
-            firstClaimEpochMs = firstClaim,
-            cities = Coverage.byCity(territories, outlines),
-            stamps = Passport.stamps(territories),
-        )
-    }
+        outlines: Map<String, CityOutline>,
+    ): ProfileStats = statsMemo.stats(territories, walks, outlines)
 }
 
 data class ProfileUiState(

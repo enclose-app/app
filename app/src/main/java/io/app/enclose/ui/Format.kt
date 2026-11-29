@@ -33,27 +33,51 @@ internal fun Resources.formatArea(sqMeters: Double): String =
     else getString(R.string.unit_area_m2, sqMeters.roundToInt())
 
 /**
- * A coverage share, 0–100, as "34%", "2.4%" or "0.37%": a whole city is big,
- * and a real share of one is often under a percent, which rounding to a whole
- * number would show as nothing at all. Anything above zero but below the
- * smallest step reads "<0.01%" rather than "0%".
+ * A coverage share, 0–100, as "34%", "2.4%" or "0.37%". The digits come from
+ * [percentNumber]; this only wraps them in the percent sign, or in "<…%" for a
+ * share too small to show.
  */
 internal fun Resources.formatPercent(percent: Double): String {
-    val digits = when {
-        percent >= 10.0 || percent <= 0.0 -> 0
-        percent >= 1.0 -> 1
-        else -> 2
-    }
-    if (percent > 0.0 && percent < 0.01) {
-        return getString(R.string.coverage_percent_below, numberText(0.01, 2))
-    }
-    return getString(R.string.coverage_percent, numberText(percent, digits))
+    val number = percentNumber(percent, configuration.locales[0])
+    return getString(if (number.below) R.string.coverage_percent_below else R.string.coverage_percent, number.text)
 }
 
-private fun Resources.numberText(value: Double, digits: Int): String =
-    java.text.NumberFormat.getNumberInstance(configuration.locales[0]).apply {
+/** The number in a coverage percentage, and whether it means "less than". */
+internal data class PercentNumber(val text: String, val below: Boolean = false)
+
+/**
+ * The number to show for a coverage share, 0–100.
+ *
+ * Precision grows as the share shrinks: a whole city is big, and a real share
+ * of one is often under a percent, which whole numbers would show as nothing.
+ * Anything above zero but below the smallest step reads as "less than 0.01".
+ *
+ * **Always rounded down.** The number is how much of the city is claimed, and
+ * rounding up says more than was walked — at the top, a city 99.6% claimed
+ * read "100%", which says there is nothing left when there is (ENC-UX-002).
+ * Only a share within floating-point noise of 100 shows as 100.
+ *
+ * Pure (a [Locale], not `Resources`), so it is unit tested.
+ */
+internal fun percentNumber(percent: Double, locale: Locale): PercentNumber {
+    if (percent > 0.0 && percent < 0.01) return PercentNumber(numberText(0.01, 2, locale), below = true)
+    val value = if (percent >= FULL_PERCENT) 100.0 else percent.coerceIn(0.0, 100.0)
+    val digits = when {
+        value >= 10.0 || value <= 0.0 -> 0
+        value >= 1.0 -> 1
+        else -> 2
+    }
+    return PercentNumber(numberText(value, digits, locale))
+}
+
+/** Shares this close to 100 are the whole city, give or take floating point. */
+private const val FULL_PERCENT = 99.9999
+
+private fun numberText(value: Double, digits: Int, locale: Locale): String =
+    java.text.NumberFormat.getNumberInstance(locale).apply {
         minimumFractionDigits = 0
         maximumFractionDigits = digits
+        roundingMode = java.math.RoundingMode.DOWN
     }.format(value)
 
 /**

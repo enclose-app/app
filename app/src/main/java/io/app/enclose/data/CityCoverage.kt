@@ -44,6 +44,12 @@ data class CityCoverage(
      * resolved — with [city], what the outline is looked up by.
      */
     val country: String = "",
+    /**
+     * Every name these claims are filed under — more than [city] when the
+     * geocoder named one place two ways (see [Coverage.byCity]). The city map
+     * gathers its claims by these.
+     */
+    val names: List<String> = listOf(city),
 ) {
     /** Ground inside the city still unclaimed; zero without an outline. */
     val remainingSqMeters: Double
@@ -52,6 +58,18 @@ data class CityCoverage(
         } else {
             0.0
         }
+
+    /**
+     * The share of the city to put in a headline, or null when there is no
+     * honest one yet.
+     *
+     * Only a share of the real city qualifies. The box estimate reads 100% for
+     * a single claim — the very figure that made the old number meaningless —
+     * so it is never shown as if it were measured. The breakdown still shows
+     * it, labelled as an estimate.
+     */
+    val headlinePercent: Double?
+        get() = if (basis == CoverageBasis.CITY_OUTLINE) percent else null
 
     /**
      * True while the city name is still unknown (offline, or no geocoder). The
@@ -84,14 +102,33 @@ object Coverage {
      * Per-city coverage, largest claimed area first. [outlines] maps a city
      * name, as claims are grouped under it, to that city's outline; a city with
      * none is measured against the box around its claims.
+     *
+     * [placeIds] maps a name to the OpenStreetMap place its outline is, and
+     * names with the same place are **one city**. The geocoder names places in
+     * the phone's language at the time, so claims in one town can be filed as
+     * "Strovolos" and "Στρόβολος"; by name alone that is two rows, each with
+     * part of the claims and a fraction of the percentage. The merged row goes
+     * by the name most of its claims carry, and lists them all in
+     * [CityCoverage.names].
      */
     fun byCity(
         territories: List<Territory>,
         outlines: Map<String, List<GeoPolygon>> = emptyMap(),
+        placeIds: Map<String, String> = emptyMap(),
     ): List<CityCoverage> =
         territories
             .groupBy { it.city.trim() }
-            .map { (city, claims) -> coverageFor(city, claims, outlines[city]) }
+            .entries
+            // Unnamed claims and names without a known place stay on their own.
+            .groupBy { (city, _) -> placeIds[city]?.takeIf { city.isNotEmpty() }?.let { "place:$it" } ?: "name:$city" }
+            .values
+            .map { sameCity ->
+                val main = sameCity.maxWith(compareBy<Map.Entry<String, List<Territory>>> { it.value.size }
+                    .thenByDescending { it.key }).key
+                val names = sameCity.map { it.key }
+                val outline = outlines[main] ?: names.firstNotNullOfOrNull { outlines[it] }
+                coverageFor(main, sameCity.flatMap { it.value }, outline).copy(names = names.sorted())
+            }
             .sortedByDescending { it.claimedAreaSqMeters }
 
     /** The country most of [claims] were placed in; blank when none resolved. */

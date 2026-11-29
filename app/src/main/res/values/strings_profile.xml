@@ -28,10 +28,14 @@
     <!-- A coverage percentage. %1$s is the number, already formatted for the locale (e.g. "2.4"). -->
     <string name="coverage_percent">%1$s%%</string>
     <!-- A coverage share too small to show. %1$s is the smallest step shown, e.g. "0.01". -->
+    <!-- Headline in place of a percentage while the city's outline isn't known: there is no honest figure yet. -->
+    <string name="coverage_percent_unmeasured">—</string>
     <string name="coverage_percent_below">&lt;%1$s%%</string>
     <string name="coverage_explain_empty">Once you claim your first loop, this shows how completely you\'ve filled in the city you walk.</string>
     <string name="coverage_explain">Your claimed ground as a share of the whole city, measured against its outline on OpenStreetMap.</string>
     <!-- Shown instead of coverage_explain while the city's outline hasn't been fetched (offline, or none exists). -->
+    <!-- Shown instead of coverage_explain while the City outlines setting is off. -->
+    <string name="coverage_explain_outlines_off">Not measured yet. Turn on City outlines below to see how much of the whole city you\'ve filled in.</string>
     <string name="coverage_explain_estimate">Estimated against the area your claims span, until the city\'s outline can be fetched from OpenStreetMap.</string>
     <plurals name="coverage_see_all_cities">
         <item quantity="one">See all %1$d cities</item>
@@ -45,7 +49,10 @@
     <!-- Accessibility click label on a city row in the coverage sheet. -->
     <string name="coverage_open_city_map">Show what\'s left on the map</string>
     <!-- Under a city whose % is measured against the box around its claims rather than the city outline. -->
-    <string name="coverage_estimate_note">Estimate — city outline not loaded yet</string>
+    <!-- Under a city measured against its claims' box: City outlines is on, but no outline could be had (offline, or none in OpenStreetMap). -->
+    <string name="coverage_estimate_note">Estimate — no city outline available</string>
+    <!-- The same, while the City outlines setting is off. -->
+    <string name="coverage_estimate_note_off">Estimate — turn on City outlines to measure the whole city</string>
     <string name="coverage_sheet_unplaced_note">Claims are placed when there\'s a connection. Anything walked offline is named the next time you open this screen.</string>
     <!-- Under each city. %2$s is an area with its unit. -->
     <plurals name="coverage_city_detail">
@@ -106,6 +113,8 @@
     <string name="app_demo_mode_body">Sample claims for screenshots, kept apart from your own. The app restarts to switch.</string>
     <string name="app_demo_mode_walking">Stop the walk first — switching restarts the app.</string>
     <string name="app_test_mode_body">Tap the map to drop points instead of walking. Nothing is recorded from GPS while it\'s on.</string>
+    <string name="app_city_outlines_title">City outlines</string>
+    <string name="app_city_outlines_body">Measures coverage against each city\'s real boundary. Sends the name of each city you claim in, and sometimes a point within about a kilometre of your claims, to OpenStreetMap to look it up. Your walks are never sent.</string>
     <string name="app_snap_title">Snap routes to paths</string>
     <string name="app_snap_body">Draws claims along real roads instead of your raw GPS trace. Sends the route of each new claim to a map service to do it. Areas never change.</string>
     <string name="app_snap_existing_running">Snapping existing claims…</string>
@@ -142,5 +151,8 @@
     <string name="city_map_legend_claimed">Your claims</string>
     <string name="city_map_legend_missing">Still unclaimed</string>
     <string name="city_map_no_outline">This city\'s outline isn\'t available yet, so only your claims are shown. It\'s fetched from OpenStreetMap when there\'s a connection.</string>
+    <string name="city_map_refresh">Refresh the city outline</string>
+    <!-- Shown instead of city_map_no_outline while the City outlines setting is off. -->
+    <string name="city_map_outlines_off">Only your claims are shown. Turn on City outlines in your profile to see the whole city and what\'s left to claim.</string>
     <string name="city_map_loading">Working out what\'s left…</string>
 </resources>

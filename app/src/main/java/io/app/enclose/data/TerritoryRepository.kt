@@ -14,7 +14,7 @@ class TerritoryRepository(private val dao: TerritoryDao) : SnapStore {
 
     /** Every claim, newest first. */
     val territories: Flow<List<Territory>> =
-        dao.observeAll().map { list -> list.map { it.toDomain() } }
+        dao.observeAll().map { list -> list.readable("claim") { it.toDomain() } }
 
     /**
      * Persist a newly claimed territory (starts life as PENDING sync). One row
@@ -26,18 +26,18 @@ class TerritoryRepository(private val dao: TerritoryDao) : SnapStore {
 
     suspend fun delete(id: String) = dao.delete(id)
 
-    suspend fun pending(): List<Territory> = dao.pendingSync().map { it.toDomain() }
+    suspend fun pending(): List<Territory> = dao.pendingSync().readable("claim") { it.toDomain() }
 
     suspend fun markSynced(ids: List<String>) = dao.markSynced(ids)
 
     /** Claims whose place isn't fully resolved (see [io.app.enclose.geo.CityResolver]). */
-    suspend fun withoutPlace(): List<Territory> = dao.withoutPlace().map { it.toDomain() }
+    suspend fun withoutPlace(): List<Territory> = dao.withoutPlace().readable("claim") { it.toDomain() }
 
     suspend fun setPlace(id: String, city: String, country: String) =
         dao.updatePlace(id, city, country)
 
     /** Claims never offered to the route matcher (see [TerritoryDao.withoutSnap]). */
-    override suspend fun withoutSnap(): List<Territory> = dao.withoutSnap().map { it.toDomain() }
+    override suspend fun withoutSnap(): List<Territory> = dao.withoutSnap().readable("claim") { it.toDomain() }
 
     /** How many claims a backfill would upload, so the UI can say so before it does. */
     override suspend fun withoutSnapCount(): Int = dao.withoutSnapCount()

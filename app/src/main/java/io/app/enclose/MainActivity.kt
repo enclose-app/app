@@ -32,22 +32,30 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.res.stringResource
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.app.enclose.data.SnapDisplay
 import io.app.enclose.tracking.TrackingManager
 import io.app.enclose.ui.CityMapScreen
+import io.app.enclose.ui.ConfirmDialog
 import io.app.enclose.ui.EncloseViewModel
 import io.app.enclose.ui.FloatingWalkCard
+import io.app.enclose.ui.IncomingTrack
 import io.app.enclose.ui.LocationReadiness
 import io.app.enclose.watch.shouldStartFromWatch
+import io.app.enclose.watch.StartLinkAction
+import io.app.enclose.watch.startLinkAction
+import io.app.enclose.watch.watchConnected
 import io.app.enclose.watchlink.WatchLink
+import kotlinx.coroutines.launch
 import io.app.enclose.ui.MapScreen
 import io.app.enclose.ui.ProfileScreen
 import io.app.enclose.ui.Screen
@@ -86,8 +94,21 @@ class MainActivity : ComponentActivity() {
      * [io.app.enclose.watchlink.WatchLink.START_URI]). State for the same reason
      * as [sharedTrack]: `singleTask` delivers it to a running activity through
      * [onNewIntent]. Cleared by the composition once acted on.
+     *
+     * Holds a decision, not a request: whether a watch is connected is asked
+     * here, in [lifecycleScope], before the composition sees anything. Asked
+     * inside the composition, it was cancelled on a cold start — the tree is
+     * rebuilt while the app comes up — after the request had already been
+     * cleared, so a Start that launched the app was silently lost.
      */
-    private val watchStart = mutableStateOf(false)
+    private val watchStart = mutableStateOf<StartLinkAction?>(null)
+
+    /** Decides what the start link does, then hands that to the composition. */
+    private fun onStartLink() {
+        lifecycleScope.launch {
+            watchStart.value = startLinkAction(watchConnected(this@MainActivity))
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -101,7 +122,7 @@ class MainActivity : ComponentActivity() {
         // ago into a brand new walk.
         if (savedInstanceState == null) {
             sharedTrack.value = trackUriFrom(intent)
-            watchStart.value = isWatchStart(intent)
+            if (isWatchStart(intent)) onStartLink()
         }
         setContent {
             EncloseTheme {
@@ -161,9 +182,11 @@ class MainActivity : ComponentActivity() {
                     mutableStateOf<Screen>(Screen.Map)
                 }
 
-                // A track shared in from another app is imported on arrival —
-                // that is the whole point of the share, so making the user find a
-                // button afterwards would only be a step in the way.
+                // A track shared in from another app is offered for import on
+                // arrival — that is the whole point of the share — but only
+                // imported once the user says so. MainActivity is exported, so
+                // any installed app can send a share; unasked, it would replay
+                // its route as a walk and could end one already being replayed.
                 //
                 // On the map, deliberately: the map is what frames the imported
                 // route and offers the Stop that turns it into a claim, and the
@@ -172,27 +195,59 @@ class MainActivity : ComponentActivity() {
                 // window is floating waits (state, not an event) and lands the
                 // moment the app is full-screen again.
                 LaunchedEffect(sharedTrack.value) {
-                    val uri = sharedTrack.value ?: return@LaunchedEffect
-                    sharedTrack.value = null
-                    screen = Screen.Map
-                    viewModel.importGpx(uri)
+                    if (sharedTrack.value != null) screen = Screen.Map
+                }
+                sharedTrack.value?.let { uri ->
+                    ConfirmDialog(
+                        title = stringResource(R.string.import_confirm_title),
+                        message = stringResource(R.string.import_confirm_body),
+                        confirmLabel = stringResource(R.string.import_confirm_action),
+                        onConfirm = {
+                            sharedTrack.value = null
+                            viewModel.importGpx(uri)
+                        },
+                        onDismiss = { sharedTrack.value = null },
+                    )
                 }
 
                 // Start from the watch: the same checks as the Start button. If
                 // any of them says no, the app has still opened on the map, where
                 // the panel says what's missing — see shouldStartFromWatch.
+                // Anyone can open the start link (it is BROWSABLE for the
+                // watch's sake), so with no watch connected to have sent it,
+                // the phone asks first — see startLinkAction.
+                fun mayStart() = shouldStartFromWatch(
+                    isTracking = walk.isTracking,
+                    testMode = viewModel.testMode.value,
+                    canRecord = location.canRecord,
+                )
+                // Nothing here suspends: the request is cleared and acted on in
+                // one go, so leaving the composition can't drop it half-way.
                 LaunchedEffect(watchStart.value) {
-                    if (!watchStart.value) return@LaunchedEffect
-                    watchStart.value = false
+                    val action = watchStart.value ?: return@LaunchedEffect
                     screen = Screen.Map
-                    if (shouldStartFromWatch(
-                            isTracking = walk.isTracking,
-                            testMode = viewModel.testMode.value,
-                            canRecord = location.canRecord,
-                        )
-                    ) {
-                        viewModel.startWalk()
+                    when {
+                        !mayStart() -> watchStart.value = null
+                        action == StartLinkAction.START -> {
+                            watchStart.value = null
+                            viewModel.startWalk()
+                        }
+                        else -> Unit // ASK: the dialog below shows until answered.
                     }
+                }
+                if (watchStart.value == StartLinkAction.ASK) {
+                    ConfirmDialog(
+                        title = stringResource(R.string.start_link_confirm_title),
+                        message = stringResource(R.string.start_link_confirm_body),
+                        confirmLabel = stringResource(R.string.start_link_confirm_action),
+                        onConfirm = {
+                            watchStart.value = null
+                            // Asked again: the dialog may have sat open while
+                            // a walk started or permission was taken away.
+                            if (mayStart()) viewModel.startWalk()
+                        },
+                        onDismiss = { watchStart.value = null },
+                    )
                 }
 
                 // One-shot hand-offs from the detail screen back to the map:
@@ -286,11 +341,12 @@ class MainActivity : ComponentActivity() {
 
                         Screen.Profile -> ProfileScreen(
                             onBack = { screen = Screen.Map },
-                            onOpenCity = { city -> screen = Screen.CityMap(city) },
+                            onOpenCity = { city -> screen = Screen.CityMap(city.city, city.names) },
                         )
 
                         is Screen.CityMap -> CityMapScreen(
                             city = current.city,
+                            names = current.names,
                             onBack = { screen = Screen.Profile },
                         )
 
@@ -323,7 +379,7 @@ class MainActivity : ComponentActivity() {
         // So anything that later reads getIntent() sees the one that's current.
         setIntent(intent)
         trackUriFrom(intent)?.let { sharedTrack.value = it }
-        if (isWatchStart(intent)) watchStart.value = true
+        if (isWatchStart(intent)) onStartLink()
     }
 
     /** The watch's start link — not its open link, which only brings the app up. */
@@ -346,6 +402,8 @@ class MainActivity : ComponentActivity() {
         // Not the watch's links, which are VIEWs too.
         Intent.ACTION_VIEW -> intent.data?.takeUnless { it.scheme == WatchLink.SCHEME }
         else -> null
+    }?.takeIf {
+        IncomingTrack.isAcceptable(it.scheme, it.authority, "$packageName.fileprovider")
     }
 
     override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
