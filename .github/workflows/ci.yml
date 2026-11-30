@@ -18,6 +18,25 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
 
+      # app/google-services.json is .gitignored. From the GOOGLE_SERVICES_JSON
+      # secret (base64) when there is one; otherwise (a fork's or Dependabot's
+      # pull request) a placeholder, which is enough for tests and a debug
+      # build, since debug builds send nothing to Crashlytics.
+      - name: Firebase config
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            base64 -d <<< "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          else
+            echo "::notice::No GOOGLE_SERVICES_JSON secret; using a placeholder Firebase config."
+            cat > app/google-services.json <<'JSON'
+          {"project_info":{"project_number":"1","project_id":"demo-enclose","storage_bucket":"demo-enclose.appspot.com"},
+           "client":[{"client_info":{"mobilesdk_app_id":"1:1:android:1","android_client_info":{"package_name":"io.app.enclose"}},
+             "api_key":[{"current_key":"placeholder"}]}],"configuration_version":"1"}
+          JSON
+          fi
+
       - name: Unit tests and debug build
         run: ./gradlew testDebugUnitTest :watchlink:test assembleDebug
 

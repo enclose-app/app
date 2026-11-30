@@ -39,7 +39,7 @@ internal fun Resources.formatArea(sqMeters: Double): String =
  */
 internal fun Resources.formatPercent(percent: Double): String {
     val number = percentNumber(percent, configuration.locales[0])
-    return getString(if (number.below) R.string.coverage_percent_below else R.string.coverage_percent, number.text)
+    return getString(if (number.below) R.string.coverage_percent_below else R.string.coverage_percent_text, number.text)
 }
 
 /** The number in a coverage percentage, and whether it means "less than". */

@@ -19,6 +19,9 @@ wearCompose = "1.7.0"
 wearRemoteInteractions = "1.2.0"
 wearOngoing = "1.1.0"
 healthServices = "1.1.0"
+firebaseBom = "35.2.0"
+googleServices = "4.6.0"
+crashlyticsPlugin = "3.0.8"
 
 [libraries]
 # AndroidX core
@@ -45,6 +48,10 @@ maplibre = { group = "org.maplibre.gl", name = "android-sdk", version.ref = "map
 # which watch GPUs and the Wear emulator can't be counted on to have.
 maplibre-opengl = { group = "org.maplibre.gl", name = "android-sdk-opengl", version.ref = "maplibre" }
 play-services-location = { group = "com.google.android.gms", name = "play-services-location", version.ref = "playServicesLocation" }
+
+# Crash reports (Firebase Crashlytics; versions come from the BOM)
+firebase-bom = { group = "com.google.firebase", name = "firebase-bom", version.ref = "firebaseBom" }
+firebase-crashlytics = { group = "com.google.firebase", name = "firebase-crashlytics" }
 
 # Persistence (SQLite via Room)
 room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
@@ -76,3 +83,5 @@ kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
 kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
+google-services = { id = "com.google.gms.google-services", version.ref = "googleServices" }
+firebase-crashlytics = { id = "com.google.firebase.crashlytics", version.ref = "crashlyticsPlugin" }

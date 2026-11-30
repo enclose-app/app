@@ -16,3 +16,5 @@ local.properties
 release/
 .idea
 .vscode
+# Firebase config for the Enclose project; CI writes it from a secret.
+app/google-services.json

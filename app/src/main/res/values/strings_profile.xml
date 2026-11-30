@@ -25,8 +25,8 @@
     <!-- Card title before any claim has a city. -->
     <string name="coverage_region_title">Region filled in</string>
     <string name="coverage_filled_in">Filled in</string>
-    <!-- A coverage percentage. %1$s is the number, already formatted for the locale (e.g. "2.4"). -->
-    <string name="coverage_percent">%1$s%%</string>
+    <!-- A coverage percentage. %1$s is the number, already formatted for the locale (e.g. "2.4"). Not "coverage_percent": that name took a whole number (%1$d) before 1.0.17, and Play still serves copies of it (see PlayStringsTest). -->
+    <string name="coverage_percent_text">%1$s%%</string>
     <!-- A coverage share too small to show. %1$s is the smallest step shown, e.g. "0.01". -->
     <!-- Headline in place of a percentage while the city's outline isn't known: there is no honest figure yet. -->
     <string name="coverage_percent_unmeasured">—</string>
@@ -144,7 +144,7 @@
 
     <!-- The city coverage map: a city's outline with its unclaimed ground highlighted. -->
     <string name="city_map_back">Back</string>
-    <!-- Headline under the city name. %1$s is a coverage percentage as formatted by coverage_percent. -->
+    <!-- Headline under the city name. %1$s is a coverage percentage as formatted by coverage_percent_text. -->
     <string name="city_map_claimed">%1$s claimed</string>
     <!-- %1$s is an area with its unit, e.g. "3.2 km²". -->
     <string name="city_map_remaining">%1$s left to claim</string>

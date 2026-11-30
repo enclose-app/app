@@ -2,6 +2,8 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
+    alias(libs.plugins.google.services)
+    alias(libs.plugins.firebase.crashlytics)
 }
 
 android {
@@ -20,9 +22,17 @@ android {
         versionName = providers.gradleProperty("enclose.versionName").get()
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // Crashlytics reports crashes from release builds only: a debug build's
+        // crashes are in front of whoever is running it, and would only bury the
+        // real ones. Read by the manifest's firebase_crashlytics_collection_enabled.
+        manifestPlaceholders["crashlyticsEnabled"] = "true"
     }
 
     buildTypes {
+        debug {
+            manifestPlaceholders["crashlyticsEnabled"] = "false"
+        }
         release {
             // R8: shrinks, obfuscates and optimises code, and strips unused
             // resources. The mapping file is embedded in the bundle, which is
@@ -70,6 +80,8 @@ ksp {
 
 dependencies {
     implementation(libs.core.ktx)
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.crashlytics)
     implementation(libs.activity.compose)
     implementation(libs.lifecycle.runtime.ktx)
     implementation(libs.lifecycle.runtime.compose)
