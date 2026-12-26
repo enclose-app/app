@@ -37,11 +37,8 @@ get wrong. Prefer them over improvising:
 ./gradlew connectedDebugAndroidTest         # instrumented tests (needs a device)
 ```
 
-**Lint fails on this repo by design.** The baseline is 3 errors / 31 warnings,
-all pre-existing `MissingPermission` in `ActivityMonitor.kt` (×2) and
-`EncloseMap.kt`. Those three are not yours and are not to be "fixed" in passing;
-a fourth is. `:wear` lints clean (0 errors). Compare by file and issue id, never line number — see the `verify`
-skill.
+**Lint passes with 0 errors**, in `:app` and `:wear` both, so any error is yours.
+There are some 40 warnings, mostly newer library versions. See the `verify` skill.
 
 Gradle's configuration cache is on (`gradle.properties`); adding
 configuration-phase side effects to build scripts will break it. `minSdk` is 33,

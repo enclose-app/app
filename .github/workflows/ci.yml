@@ -40,8 +40,8 @@ jobs:
       - name: Unit tests and debug build
         run: ./gradlew testDebugUnitTest :watchlink:test assembleDebug
 
-      # Lint fails on this repo by design (3 pre-existing MissingPermission
-      # errors, see CLAUDE.md), so it reports rather than gates.
+      # Expected to pass with 0 errors (see CLAUDE.md). It reports rather than
+      # gates: a lint error shows on this step but doesn't hold up a release.
       - name: Lint
         run: ./gradlew lintDebug
         continue-on-error: true
