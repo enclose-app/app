@@ -3,6 +3,8 @@ package io.app.enclose.ui
 import android.app.Application
 import android.content.res.Resources
 import android.net.Uri
+import android.util.Log
+import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.app.enclose.R
@@ -38,6 +40,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -343,9 +346,14 @@ class EncloseViewModel(app: Application) : AndroidViewModel(app) {
         settings.seenIntro = true
     }
 
+    /** A claim is being stored, so a second press of the button does nothing. */
+    private var claiming = false
+
     /** User confirmed the modal: persist with their chosen name/color and sync. */
     fun confirmClaim(name: String, colorHex: String) {
         val pending = TrackingManager.pendingClaim.value ?: return
+        if (claiming) return
+        claiming = true
         val newRing = pending.ring
         // Share the id with the persisted walk so the two are linked.
         val territory = Territory(
@@ -359,13 +367,28 @@ class EncloseViewModel(app: Application) : AndroidViewModel(app) {
             colorHex = colorHex,
             syncStatus = SyncStatus.PENDING,
         )
-        TrackingManager.clearPending()
-        viewModelScope.launch {
-            // Mark the already-recorded walk as claimed (race-safe upsert).
-            walkRepository.saveClaimed(pending.toWalk(claimed = true))
-            // The claim on its own. Claims are layers: one that overlaps older
-            // claims is drawn over them and takes nothing from any of them.
-            repository.claim(territory)
+        // The application's scope: on the screen's own, closing the app right
+        // after pressing Claim cancelled the save and the claim was never made.
+        (getApplication() as EncloseApp).applicationScope.launch(Dispatchers.Main.immediate) {
+            try {
+                // The claim on its own. Claims are layers: one that overlaps older
+                // claims is drawn over them and takes nothing from any of them.
+                // First of the two, so a crash between them can't leave a walk
+                // marked as claimed with no claim to show for it.
+                repository.claim(territory)
+                // Mark the already-recorded walk as claimed (race-safe upsert).
+                walkRepository.saveClaimed(pending.toWalk(claimed = true))
+                if (TrackingManager.pendingClaim.value?.id == pending.id) TrackingManager.clearPending()
+            } catch (e: Exception) {
+                // Storage is full or failing. The dialog is still up, so the loop
+                // can be claimed once there's room.
+                if (e is CancellationException) throw e
+                Log.w("EncloseViewModel", "The claim couldn't be stored", e)
+                Toast.makeText(getApplication(), R.string.claim_not_saved, Toast.LENGTH_LONG).show()
+                return@launch
+            } finally {
+                claiming = false
+            }
             SyncScheduler.requestSync(getApplication())
             _claimEvents.tryEmit(territory)
             // Name the city afterwards: it needs a network, and the claim — the
@@ -853,13 +876,18 @@ class EncloseViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
 
+            // Caught, for the largest files: a whole backup is held in memory
+            // while it is read, and running out of it would take the app down.
             val decoded = withContext(Dispatchers.Default) {
-                Backup.decode(
-                    text = text.toString(Charsets.UTF_8),
-                    currentSchemaVersion = backupRepository.currentSchemaVersion(),
-                )
+                runCatching {
+                    Backup.decode(
+                        text = text.toString(Charsets.UTF_8),
+                        currentSchemaVersion = backupRepository.currentSchemaVersion(),
+                    )
+                }.getOrNull()
             }
             when (decoded) {
+                null -> _backup.value = BackupJob.Failed(res.getString(R.string.backup_restore_failed))
                 is Backup.Decoded.Failed -> _backup.value = BackupJob.Failed(describe(decoded.problem))
                 is Backup.Decoded.Ok -> {
                     val report = runCatching { backupRepository.restore(decoded.data) }.getOrNull()
@@ -975,10 +1003,8 @@ class EncloseViewModel(app: Application) : AndroidViewModel(app) {
     fun renameTerritory(id: String, newName: String) {
         val name = newName.trim()
         if (name.isEmpty()) return
-        val territory = territories.value.firstOrNull { it.id == id } ?: return
         viewModelScope.launch {
-            // Name changed → re-sync it.
-            repository.claim(territory.copy(name = name, syncStatus = SyncStatus.PENDING))
+            repository.rename(id, name)
             SyncScheduler.requestSync(getApplication())
         }
     }
@@ -997,20 +1023,16 @@ class EncloseViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Save edited free-form notes for a territory and re-sync it. */
     fun updateNotes(id: String, notes: String) {
-        val territory = territories.value.firstOrNull { it.id == id } ?: return
-        if (territory.notes == notes) return
         viewModelScope.launch {
-            repository.claim(territory.copy(notes = notes, syncStatus = SyncStatus.PENDING))
+            repository.setNotes(id, notes)
             SyncScheduler.requestSync(getApplication())
         }
     }
 
     /** Change a territory's fill/outline color and re-sync it. */
     fun recolorTerritory(id: String, colorHex: String) {
-        val territory = territories.value.firstOrNull { it.id == id } ?: return
-        if (territory.colorHex == colorHex) return
         viewModelScope.launch {
-            repository.claim(territory.copy(colorHex = colorHex, syncStatus = SyncStatus.PENDING))
+            repository.setColor(id, colorHex)
             SyncScheduler.requestSync(getApplication())
         }
     }

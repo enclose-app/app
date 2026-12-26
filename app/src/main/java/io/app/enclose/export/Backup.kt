@@ -16,6 +16,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.UUID
 
 /**
  * Everything the app holds, in one value: every claim, every closed walk,
@@ -286,8 +287,16 @@ object Backup {
         "syncStatus" to t.syncStatus.name,
     )
 
+    /**
+     * The row's id, or for a file that lost it one made from the row itself.
+     * Rows land by id, so under one shared blank id each would replace the last
+     * and a single one survive; made from the row, restoring twice adds no copies.
+     */
+    private fun idOf(m: Map<String, Any?>): String =
+        m.str("id").ifBlank { UUID.nameUUIDFromBytes(Json.write(m).toByteArray()).toString() }
+
     private fun territoryFromMap(m: Map<String, Any?>): TerritoryEntity = TerritoryEntity(
-        id = m.str("id"),
+        id = idOf(m),
         name = m.str("name").take(MAX_NAME_CHARS),
         // Blank, not "[]", when absent: TerritoryEntity.toDomain already guards a
         // blank snapped ring, and an empty geometry array is what the rest of the
@@ -331,7 +340,7 @@ object Backup {
     )
 
     private fun walkFromMap(m: Map<String, Any?>): WalkEntity = WalkEntity(
-        id = m.str("id"),
+        id = idOf(m),
         ringJson = m.str("ringJson", "[]"),
         areaSqMeters = m.double("areaSqMeters"),
         perimeterMeters = m.double("perimeterMeters"),
@@ -369,7 +378,7 @@ object Backup {
     )
 
     private fun voidedWalkFromMap(m: Map<String, Any?>): VoidedWalkEntity = VoidedWalkEntity(
-        id = m.str("id"),
+        id = idOf(m),
         pathJson = m.str("pathJson", "[]"),
         startedAtEpochMs = m.longOrNull("startedAtEpochMs"),
         voidedAtEpochMs = m.long("voidedAtEpochMs"),
@@ -392,7 +401,8 @@ object Backup {
     )
 
     private fun profileFromMap(m: Map<String, Any?>): ProfileEntity = ProfileEntity(
-        id = m.str("id", ProfileEntity.SINGLETON_ID),
+        // Always the one row there is: under any other id nothing would find it.
+        id = ProfileEntity.SINGLETON_ID,
         firstName = m.str("firstName"),
         lastName = m.str("lastName"),
         createdAtEpochMs = m.long("createdAtEpochMs"),
@@ -432,7 +442,7 @@ object Backup {
     )
 
     private fun progressFromMap(m: Map<String, Any?>): WalkProgressEntity = WalkProgressEntity(
-        id = m.str("id", WalkProgressEntity.SINGLETON_ID),
+        id = WalkProgressEntity.SINGLETON_ID,
         startedAtEpochMs = m.long("startedAtEpochMs"),
         activityType = m.str("activityType", "WALK"),
         elevationGainMeters = m.double("elevationGainMeters"),
@@ -445,6 +455,7 @@ object Backup {
             if (fields.size < 2) return@mapNotNull null
             val lat = fields[0].asDouble() ?: return@mapNotNull null
             val lng = fields[1].asDouble() ?: return@mapNotNull null
+            if (lat !in -90.0..90.0 || lng !in -180.0..180.0) return@mapNotNull null
             // Files from before times were kept have pairs: those points read as
             // having no clock, which is what the migration gave the same rows.
             ProgressPoint(

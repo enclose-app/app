@@ -69,6 +69,17 @@ android {
         // 8.0, so this has to be asked for.
         buildConfig = true
     }
+    testOptions {
+        unitTests {
+            // Robolectric reads the app's manifest and resources.
+            isIncludeAndroidResources = true
+            all {
+                // The database tests build old versions from the exported schemas.
+                it.systemProperty("enclose.schemas", "$projectDir/schemas")
+                it.maxHeapSize = "2g"
+            }
+        }
+    }
 }
 
 kotlin {
@@ -119,6 +130,10 @@ dependencies {
     implementation(libs.play.services.wearable)
 
     testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(platform(libs.compose.bom))
+    testImplementation(libs.compose.ui.test.junit4)
+    debugImplementation(libs.compose.ui.test.manifest)
     androidTestImplementation(libs.ext.junit)
     androidTestImplementation(libs.espresso.core)
     androidTestImplementation(platform(libs.compose.bom))
@@ -212,4 +227,17 @@ tasks.register<CoverageSummary>("coverageSummary") {
     report.set(layout.buildDirectory.file("reports/coverage/test/debug/report.xml"))
     badgeDir.set(layout.buildDirectory.dir("coverage"))
     stepSummary.set(providers.environmentVariable("GITHUB_STEP_SUMMARY"))
+}
+
+// Robolectric loads the app's classes through its own class loader, which
+// JaCoCo skips unless told to: without this, what those tests run would count
+// as untested. The Android plugin adds JaCoCo to the test tasks late, hence
+// afterEvaluate.
+afterEvaluate {
+    tasks.withType<Test>().configureEach {
+        extensions.findByType<JacocoTaskExtension>()?.apply {
+            isIncludeNoLocationClasses = true
+            excludes = listOf("jdk.internal.*")
+        }
+    }
 }

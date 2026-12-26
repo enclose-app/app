@@ -317,15 +317,12 @@ internal fun Map<String, Any?>.int(key: String, fallback: Int = 0): Int =
     long(key, fallback.toLong()).toInt()
 
 internal fun Map<String, Any?>.double(key: String, fallback: Double = 0.0): Double =
-    when (val v = this[key]) {
-        is Double -> v
-        is Long -> v.toDouble()
-        else -> fallback
-    }
+    doubleOrNull(key) ?: fallback
 
+/** Null for a number past what a double holds, too: "1e999" parses as infinity. */
 internal fun Map<String, Any?>.doubleOrNull(key: String): Double? =
     when (val v = this[key]) {
-        is Double -> v
+        is Double -> v.takeIf { it.isFinite() }
         is Long -> v.toDouble()
         else -> null
     }

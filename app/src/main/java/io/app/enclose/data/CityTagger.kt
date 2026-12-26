@@ -54,7 +54,9 @@ class CityTagger(
      * Gives up after [MAX_CONSECUTIVE_FAILURES] failures in a row rather than
      * walking the whole list: that many misses in sequence means the geocoder is
      * unreachable, not that these particular spots are unnamed, and the next
-     * call will pick up where this one stopped.
+     * call tries again. In a random order, because some spots are unnamed and
+     * always will be: oldest first, three such claims were asked about every
+     * time and no claim after them was ever reached.
      */
     suspend fun backfill() {
         if (!resolver.isAvailable) return
@@ -62,7 +64,7 @@ class CityTagger(
         if (!lock.tryLock()) return
         try {
             var consecutiveFailures = 0
-            for (territory in repository.withoutPlace()) {
+            for (territory in repository.withoutPlace().shuffled()) {
                 if (territory.ring.isEmpty()) continue
                 val place = resolver.resolvePlace(Geo.centroid(territory.ring))
                 if (place == null) {

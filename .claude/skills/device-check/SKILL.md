@@ -1,6 +1,6 @@
 ---
 name: device-check
-description: Exercise the app on a connected device or emulator — install, grant permissions, feed mock GPS to walk a loop, read the on-device database, and simulate the low-memory process kill the walk-restore path exists for. Use when a change touches location, the map, the geocoder, or persistence, since unit tests cannot reach any of those.
+description: Exercise the app on a connected device or emulator — install, grant permissions, feed mock GPS to walk a loop, read the on-device database, and simulate the low-memory process kill the walk-restore path exists for. Use when a change touches location, the map, the geocoder, or the location service on a real phone, since unit tests cannot reach any of those.
 ---
 
 # Checking on a device

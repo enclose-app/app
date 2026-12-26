@@ -59,7 +59,9 @@ also means you cannot leave a schema change half-done.
 6. **Register it** in `.addMigrations(...)` in `get()`. Easy to forget; the
    failure only appears at runtime on a device that has the old database.
 
-7. **Verify** — see the `verify` skill. Then confirm on a device that already
+7. **Verify** — see the `verify` skill. `MigrationTest` opens a filled database of
+   every exported version and fails until the new version is added to it; give it a
+   row that uses what changed. Then confirm on a device that already
    holds the *previous* version, because a fresh install creates the new schema
    directly and never exercises the migration at all:
    ```bash

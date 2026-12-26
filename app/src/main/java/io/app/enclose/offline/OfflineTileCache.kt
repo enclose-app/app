@@ -28,7 +28,7 @@ data class DownloadResult(val sizeBytes: Long, val complete: Boolean)
  */
 class OfflineTileCache(context: Context) {
 
-    private val manager = OfflineManager.getInstance(context.applicationContext)
+    private val manager by lazy { OfflineManager.getInstance(context.applicationContext) }
 
     /**
      * Download [region] at the planner's zoom range, returning what it cost.

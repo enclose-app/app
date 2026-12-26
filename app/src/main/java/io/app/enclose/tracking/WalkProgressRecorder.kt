@@ -3,6 +3,7 @@ package io.app.enclose.tracking
 import io.app.enclose.data.ProgressPoint
 import io.app.enclose.data.ProgressSteps
 import io.app.enclose.data.WalkProgressStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -19,15 +20,29 @@ import kotlinx.coroutines.flow.Flow
  * each fix costs one small insert no matter how long the walk has been going.
  * Each point goes down with its time and the evidence it was judged on, so a
  * restored walk is judged on exactly what an uninterrupted one would have been.
+ *
+ * A write that fails — a full disk — costs nothing but the wait: the walk goes
+ * on in memory, and everything missed is written with the next fix that can be.
  */
-class WalkProgressRecorder(private val repository: WalkProgressStore) {
+class WalkProgressRecorder(
+    private val repository: WalkProgressStore,
+    /**
+     * Waits until what came of the ended walk is stored, and says whether it is.
+     * Until then this recording is the only copy on disk, so it stays.
+     */
+    private val awaitSaved: suspend () -> Boolean = { true },
+    private val onFailure: (Exception) -> Unit = {},
+) {
 
     /** How many points of the current session are already on disk. */
     private var persisted = 0
 
     /** How many step reports of the current session are already on disk. */
     private var persistedSteps = 0
-    private var sessionOpen = false
+
+    /** When the walk on disk started; null while none is. What tells one walk from the next. */
+    @Volatile
+    private var sessionStartedAt: Long? = null
 
     /** Last totals written, so unchanged ones don't cost a write per fix. */
     private var persistedGainMeters = 0.0
@@ -39,12 +54,13 @@ class WalkProgressRecorder(private val repository: WalkProgressStore) {
      * a second time.
      */
     fun adopt(
+        startedAtEpochMs: Long,
         pointCount: Int,
         elevationGainMeters: Double = 0.0,
         movingMs: Long = 0L,
         stepCount: Int = 0,
     ) {
-        sessionOpen = true
+        sessionStartedAt = startedAtEpochMs
         persisted = pointCount
         persistedSteps = stepCount
         persistedGainMeters = elevationGainMeters
@@ -53,7 +69,29 @@ class WalkProgressRecorder(private val repository: WalkProgressStore) {
 
     /** Follow [states] until cancelled, keeping storage in step with it. */
     suspend fun record(states: Flow<TrackingManager.WalkState>) {
-        states.collect { state -> onState(state) }
+        states.collect { state ->
+            try {
+                onState(state)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onFailure(e)
+            }
+        }
+    }
+
+    /**
+     * The walk is over: take it off the disk, or leave it there when what came of
+     * it couldn't be stored — [WalkProgressStore.begin] keeps it then. Safe to
+     * call twice, and never touches a walk begun since.
+     */
+    suspend fun finish() {
+        val startedAt = sessionStartedAt ?: return
+        // Forgotten only once it is cleared. Stopping tears the service down
+        // while this waits, which cancels it; the service then calls again from a
+        // scope that lives on, and has to find the walk still here to finish.
+        if (awaitSaved()) repository.clear(startedAt)
+        if (sessionStartedAt == startedAt) sessionStartedAt = null
     }
 
     /** Visible for tests: the whole decision, one state at a time. */
@@ -61,14 +99,7 @@ class WalkProgressRecorder(private val repository: WalkProgressStore) {
         if (!state.isTracking) {
             // Finished, saved, or discarded — either way there is nothing left
             // to resume, and a stale session would be offered to the next walk.
-            if (sessionOpen) {
-                sessionOpen = false
-                persisted = 0
-                persistedSteps = 0
-                persistedGainMeters = 0.0
-                persistedMovingMs = 0L
-                repository.clear()
-            }
+            finish()
             return
         }
 
@@ -76,12 +107,17 @@ class WalkProgressRecorder(private val repository: WalkProgressStore) {
         // worth restoring, and startedAtMs isn't set until one lands.
         if (state.path.isEmpty()) return
 
-        if (!sessionOpen) {
-            repository.begin(
-                startedAtEpochMs = state.startedAtMs ?: System.currentTimeMillis(),
-                activityTypeName = state.activityType.name,
-            )
-            sessionOpen = true
+        // A StateFlow hands over only its newest value, so a recorder still busy
+        // writing can miss the end of one walk and see only the next. Without
+        // this, the new walk's points were taken for ones already written.
+        if (sessionStartedAt != null && state.startedAtMs != null && state.startedAtMs != sessionStartedAt) {
+            finish()
+        }
+
+        if (sessionStartedAt == null) {
+            val startedAt = state.startedAtMs ?: System.currentTimeMillis()
+            repository.begin(startedAtEpochMs = startedAt, activityTypeName = state.activityType.name)
+            sessionStartedAt = startedAt
             persisted = 0
             persistedSteps = 0
             persistedGainMeters = 0.0

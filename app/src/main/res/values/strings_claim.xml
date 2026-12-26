@@ -40,6 +40,9 @@
     <string name="claim_suggest_name">Suggest another name</string>
     <string name="claim_color_label">Color</string>
     <string name="claim_discard">Discard</string>
+    <!-- Asked before a closed loop is thrown away without claiming it. -->
+    <string name="claim_discard_title">Discard this loop?</string>
+    <string name="claim_discard_body">It won\'t be claimed, and it won\'t be offered again.</string>
     <string name="claim_confirm">Claim</string>
     <!-- Snackbar after claiming. %1$s is the territory's name, %2$s its area with unit. -->
     <string name="claim_done_snackbar">Claimed %1$s · %2$s</string>
@@ -47,4 +50,6 @@
     <!-- Accessibility labels on the colour swatches (also used when recolouring a claim). -->
     <string name="color_swatch_selected">Selected color</string>
     <string name="color_swatch_choose">Choose color</string>
+    <!-- Shown when Claim was pressed and storing the claim failed, usually for lack of space. The dialog stays open. -->
+    <string name="claim_not_saved">Couldn\'t save your claim. Free up some space on your phone and try again.</string>
 </resources>

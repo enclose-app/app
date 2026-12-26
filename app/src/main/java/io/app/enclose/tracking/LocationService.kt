@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.IBinder
 import android.os.SystemClock
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.FusedLocationProviderClient
@@ -60,7 +61,13 @@ class LocationService : Service() {
     private val progressRepository by lazy {
         (application as EncloseApp).walkProgressRepository
     }
-    private val recorder by lazy { WalkProgressRecorder(progressRepository) }
+    private val recorder by lazy {
+        WalkProgressRecorder(
+            progressRepository,
+            awaitSaved = TrackingManager::awaitSaved,
+            onFailure = { Log.w(TAG, "The walk couldn't be written down; trying again", it) },
+        )
+    }
 
     /** Guards against a second onStartCommand re-running the setup. */
     private var started = false
@@ -115,11 +122,21 @@ class LocationService : Service() {
             return START_NOT_STICKY
         }
 
-        startForeground(
-            NOTIFICATION_ID,
-            buildNotification(),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION,
-        )
+        // Refused when location was taken away while the walk ran: Android kills
+        // the app for that and restarts this service, without the permission a
+        // location service needs. Thrown on, it crashed the app over and over.
+        val inForeground = runCatching {
+            startForeground(
+                NOTIFICATION_ID,
+                buildNotification(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION,
+            )
+        }.onFailure { Log.w(TAG, "Not allowed to record", it) }.isSuccess
+        if (!inForeground) {
+            reportCannotRecord()
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
         if (!started) {
             started = true
@@ -139,7 +156,9 @@ class LocationService : Service() {
     private suspend fun beginRecording() {
         if (!TrackingManager.walk.value.isTracking) {
             val resumed = restoreInterruptedWalk()
-            if (!resumed) {
+            // Start can be pressed while the last walk is being read back, and
+            // that walk needs this service as much as a restored one would.
+            if (!resumed && !TrackingManager.walk.value.isTracking) {
                 // Nothing to record. Showing a recording notification and burning
                 // battery for fixes nobody will keep is worse than stopping.
                 stopSelf()
@@ -151,19 +170,17 @@ class LocationService : Service() {
             // stayed `isTracking`, the panel went on saying "Walking", and the
             // path could never grow. The manager decides what that costs — a walk
             // with points on the ground survives it, an empty one doesn't.
-            TrackingManager.reportRecordingUnavailable(
-                if (hasLocationPermission()) {
-                    RecordingFailure.UNAVAILABLE
-                } else {
-                    RecordingFailure.PERMISSION
-                },
-            )
+            reportCannotRecord()
             stopSelf()
             return
         }
         startCountingSteps()
         recorder.record(TrackingManager.walk)
     }
+
+    private fun reportCannotRecord() = TrackingManager.reportRecordingUnavailable(
+        if (hasLocationPermission()) RecordingFailure.UNAVAILABLE else RecordingFailure.PERMISSION,
+    )
 
     /**
      * Count steps beside the fixes. A phone that can't — no sensor, or the
@@ -188,7 +205,12 @@ class LocationService : Service() {
 
     /** True if a walk left behind by a dead process was picked back up. */
     private suspend fun restoreInterruptedWalk(): Boolean {
-        val saved = progressRepository.load() ?: return false
+        val saved = runCatching { progressRepository.load() }
+            .onFailure { Log.w(TAG, "The unfinished walk couldn't be read", it) }
+            .getOrNull() ?: return false
+        // Another walk was started meanwhile. This one is kept when that one is
+        // first written down (WalkProgressRepository.begin).
+        if (TrackingManager.walk.value.isTracking) return false
         val activityType = runCatching { ActivityType.valueOf(saved.activityTypeName) }
             .getOrDefault(ActivityType.WALK)
         val track = saved.points.map { p ->
@@ -214,11 +236,17 @@ class LocationService : Service() {
             steps = counted,
         )
         if (!restored) {
-            progressRepository.clear()
+            progressRepository.clear(saved.startedAtEpochMs)
             return false
         }
         // The path, steps and totals are already on disk; don't write them again.
-        recorder.adopt(saved.points.size, saved.elevationGainMeters, saved.movingMs, counted.size)
+        recorder.adopt(
+            startedAtEpochMs = saved.startedAtEpochMs,
+            pointCount = saved.points.size,
+            elevationGainMeters = saved.elevationGainMeters,
+            movingMs = saved.movingMs,
+            stepCount = counted.size,
+        )
         return true
     }
 
@@ -267,7 +295,12 @@ class LocationService : Service() {
         // want to survive, so the record stays exactly where it is.
         if (!TrackingManager.walk.value.isTracking) {
             (application as EncloseApp).applicationScope.launch {
-                progressRepository.clear()
+                try {
+                    recorder.finish()
+                } catch (e: Exception) {
+                    // The recording stays, and is kept when the next walk begins.
+                    Log.w(TAG, "The finished walk's recording couldn't be cleared", e)
+                }
             }
         }
         scope.cancel()
@@ -309,6 +342,7 @@ class LocationService : Service() {
     }
 
     companion object {
+        private const val TAG = "LocationService"
         private const val CHANNEL_ID = "walk_tracking"
         private const val NOTIFICATION_ID = 1001
         private const val ACTION_STOP = "io.app.enclose.action.STOP"
@@ -353,10 +387,13 @@ class LocationService : Service() {
             )
         }
 
+        /** Never throws: Android can refuse this from the background, and the walk has ended either way. */
         fun stop(context: Context) {
-            context.startService(
-                Intent(context, LocationService::class.java).setAction(ACTION_STOP),
-            )
+            runCatching {
+                context.startService(
+                    Intent(context, LocationService::class.java).setAction(ACTION_STOP),
+                )
+            }.onFailure { context.stopService(Intent(context, LocationService::class.java)) }
         }
     }
 }

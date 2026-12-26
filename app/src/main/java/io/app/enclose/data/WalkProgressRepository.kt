@@ -1,6 +1,8 @@
 package io.app.enclose.data
 
+import io.app.enclose.geo.Geo
 import io.app.enclose.geo.LatLng
+import java.util.UUID
 
 /**
  * One recorded point and the evidence stored with it. Plain values rather than
@@ -48,7 +50,9 @@ interface WalkProgressStore {
     suspend fun append(points: List<ProgressPoint>)
     suspend fun appendSteps(steps: List<ProgressSteps>)
     suspend fun setTotals(elevationGainMeters: Double, movingMs: Long)
-    suspend fun clear()
+
+    /** Forget the walk that started then, once what came of it is stored. */
+    suspend fun clear(startedAtEpochMs: Long)
 }
 
 /**
@@ -56,10 +60,21 @@ interface WalkProgressStore {
  * per accepted fix, and once per step report — so everything here is
  * deliberately small and append-only.
  */
-class WalkProgressRepository(private val dao: WalkProgressDao) : WalkProgressStore {
+class WalkProgressRepository(
+    private val dao: WalkProgressDao,
+    private val keptWalks: VoidedWalkRepository,
+) : WalkProgressStore {
 
-    /** Begin recording, discarding any session left over from a dead process. */
+    /**
+     * Begin recording. A walk left over from a dead process is kept first, among
+     * the walks without a claim: Android usually restarts the recorder and the
+     * walk carries on, but not after a reboot, a flat battery or a forced stop,
+     * and the next Start used to erase it.
+     */
     override suspend fun begin(startedAtEpochMs: Long, activityTypeName: String) {
+        load()
+            ?.takeIf { it.startedAtEpochMs != startedAtEpochMs && it.points.size >= 2 }
+            ?.let { keptWalks.save(it.asKept()) }
         dao.begin(
             WalkProgressEntity(
                 startedAtEpochMs = startedAtEpochMs,
@@ -104,5 +119,20 @@ class WalkProgressRepository(private val dao: WalkProgressDao) : WalkProgressSto
         dao.updateTotals(elevationGainMeters, movingMs)
 
     /** Forget the walk in progress: it finished, was saved, or was discarded. */
-    override suspend fun clear() = dao.clear()
+    override suspend fun clear(startedAtEpochMs: Long) = dao.clear(startedAtEpochMs)
+
+    private fun WalkInProgress.asKept() = VoidedWalk(
+        // From the walk itself, so keeping it a second time adds no second copy.
+        id = UUID.nameUUIDFromBytes("interrupted-$startedAtEpochMs".toByteArray()).toString(),
+        path = path,
+        startedAtEpochMs = startedAtEpochMs,
+        voidedAtEpochMs = points.mapNotNull { it.atEpochMs }.maxOrNull() ?: startedAtEpochMs,
+        distanceMeters = Geo.pathLengthMeters(path),
+        reason = VoidedWalk.Reason.INTERRUPTED,
+        phoneSteps = stepsFrom("PHONE"),
+        watchSteps = stepsFrom("WATCH"),
+    )
+
+    private fun WalkInProgress.stepsFrom(source: String): Int? =
+        steps.filter { it.source == source }.takeIf { it.isNotEmpty() }?.sumOf { it.steps }
 }

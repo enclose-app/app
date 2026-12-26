@@ -102,6 +102,7 @@ class NominatimBoundaryProvider(
 
         /** A `Retry-After` header in seconds, as milliseconds; null if absent or a date. */
         fun retryAfterMs(header: String?): Long? =
-            header?.trim()?.toLongOrNull()?.takeIf { it >= 0 }?.times(1_000)
+            // Capped at a day, which also keeps an absurd one from overflowing.
+            header?.trim()?.toLongOrNull()?.takeIf { it >= 0 }?.coerceAtMost(86_400)?.times(1_000)
     }
 }

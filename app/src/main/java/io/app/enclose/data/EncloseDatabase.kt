@@ -209,7 +209,7 @@ abstract class EncloseDatabase : RoomDatabase() {
                 db.query(
                     "SELECT id, ringJson, geometryJson, conqueredAtEpochMs, conqueredById, " +
                         "carvedAtEpochMs FROM territories",
-                ).use { cursor ->
+                ).withRoomForBigRows().use { cursor ->
                     while (cursor.moveToNext()) {
                         val cut = !cursor.isNull(3) || !cursor.isNull(4) || !cursor.isNull(5)
                         TerritoryEntity.walkedColumns(
@@ -288,26 +288,30 @@ abstract class EncloseDatabase : RoomDatabase() {
          */
         fun get(context: Context): EncloseDatabase =
             instance ?: synchronized(this) {
-                instance ?: Room.databaseBuilder(
-                    context.applicationContext,
-                    EncloseDatabase::class.java,
-                    // enclose-demo.db while demo mode is on: a separate file,
-                    // so the real one is never opened by it — see DemoMode.
-                    DemoMode.databaseName(context),
-                )
-                    .addMigrations(
-                        MIGRATION_5_6,
-                        MIGRATION_6_7,
-                        MIGRATION_7_8,
-                        MIGRATION_8_9,
-                        MIGRATION_9_10,
-                        MIGRATION_10_11,
-                        MIGRATION_11_12,
-                        MIGRATION_12_13,
-                        MIGRATION_13_14,
-                        MIGRATION_14_15,
-                    )
-                    .build().also { instance = it }
+                // enclose-demo.db while demo mode is on: a separate file,
+                // so the real one is never opened by it — see DemoMode.
+                instance ?: open(context, DemoMode.databaseName(context)).also { instance = it }
             }
+
+        /**
+         * The database in the file [name], migrated by the real migrations. Apart
+         * from [get] so tests can open one old database after another.
+         */
+        internal fun open(context: Context, name: String): EncloseDatabase =
+            Room.databaseBuilder(context.applicationContext, EncloseDatabase::class.java, name)
+                .openHelperFactory(BigRowsOpenHelperFactory())
+                .addMigrations(
+                    MIGRATION_5_6,
+                    MIGRATION_6_7,
+                    MIGRATION_7_8,
+                    MIGRATION_8_9,
+                    MIGRATION_9_10,
+                    MIGRATION_10_11,
+                    MIGRATION_11_12,
+                    MIGRATION_12_13,
+                    MIGRATION_13_14,
+                    MIGRATION_14_15,
+                )
+                .build()
     }
 }

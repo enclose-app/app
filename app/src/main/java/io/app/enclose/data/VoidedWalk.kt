@@ -15,11 +15,12 @@ import org.json.JSONObject
 /**
  * A walk that ended without a claim — kept, not thrown away.
  *
- * Two kinds live here. Walks stopped without a claim: Stop pressed away from the
+ * Three kinds live here. Walks stopped without a claim: Stop pressed away from the
  * start and Save chosen, or a loop with too much of its boundary bridged over
  * stretches nothing vouched for. And walks the old anti-cheat ended, from before
  * it stopped ending walks at all; they have no times or steps, so the new rules
- * have nothing to judge them by, and they stay as they were.
+ * have nothing to judge them by, and they stay as they were. And walks the phone
+ * stopped recording half way that were never resumed.
  *
  * Either way this is a record, never a claim, and is held apart from [Walk]
  * (which every claim, sync and passport path reads as a closed loop) on purpose.
@@ -44,7 +45,7 @@ data class VoidedWalk(
     val watchSteps: Int? = null,
 ) {
     /**
-     * Why it was kept without a claim. The last two mirror
+     * Why it was kept without a claim. [NOT_CLOSED] and [TOO_MUCH_BRIDGED] mirror
      * `tracking.UnclaimedReason` by name rather than importing it: `tracking`
      * depends on `data`, never the reverse. The first three are the old
      * anti-cheat's, kept so the walks it ended still say why.
@@ -55,6 +56,9 @@ data class VoidedWalk(
         UNVERIFIED_GAP,
         NOT_CLOSED,
         TOO_MUCH_BRIDGED,
+
+        /** The phone stopped recording it and nothing picked it up again; see [WalkProgressRepository.begin]. */
+        INTERRUPTED,
         ;
 
         companion object {

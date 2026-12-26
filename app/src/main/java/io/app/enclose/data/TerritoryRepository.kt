@@ -24,6 +24,12 @@ class TerritoryRepository(private val dao: TerritoryDao) : SnapStore {
         dao.upsert(TerritoryEntity.fromDomain(territory))
     }
 
+    suspend fun rename(id: String, name: String) = dao.updateName(id, name)
+
+    suspend fun setNotes(id: String, notes: String) = dao.updateNotes(id, notes)
+
+    suspend fun setColor(id: String, colorHex: String) = dao.updateColor(id, colorHex)
+
     suspend fun delete(id: String) = dao.delete(id)
 
     suspend fun pending(): List<Territory> = dao.pendingSync().readable("claim") { it.toDomain() }

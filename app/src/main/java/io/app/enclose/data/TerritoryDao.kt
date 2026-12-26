@@ -52,6 +52,19 @@ abstract class TerritoryDao {
     )
     abstract suspend fun withoutPlace(): List<TerritoryEntity>
 
+    // The edits a user makes, one column each. Writing the whole row back from
+    // the copy on screen undid whatever had changed since that copy was read: a
+    // rename straight after a recolour, or a city resolved in the meantime.
+
+    @Query("UPDATE territories SET name = :name, syncStatus = 'PENDING' WHERE id = :id")
+    abstract suspend fun updateName(id: String, name: String)
+
+    @Query("UPDATE territories SET notes = :notes, syncStatus = 'PENDING' WHERE id = :id AND notes != :notes")
+    abstract suspend fun updateNotes(id: String, notes: String)
+
+    @Query("UPDATE territories SET colorHex = :colorHex, syncStatus = 'PENDING' WHERE id = :id")
+    abstract suspend fun updateColor(id: String, colorHex: String)
+
     /**
      * Deliberately leaves syncStatus alone: the place is derived locally from
      * coordinates the backend already has, so resolving it is not an edit the

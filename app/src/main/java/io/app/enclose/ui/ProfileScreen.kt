@@ -795,6 +795,7 @@ private fun voidedReasonLabel(reason: VoidedWalk.Reason): Int = when (reason) {
     VoidedWalk.Reason.UNVERIFIED_GAP -> R.string.voided_reason_gap
     VoidedWalk.Reason.NOT_CLOSED -> R.string.voided_reason_not_closed
     VoidedWalk.Reason.TOO_MUCH_BRIDGED -> R.string.voided_reason_bridged
+    VoidedWalk.Reason.INTERRUPTED -> R.string.voided_reason_interrupted
 }
 
 /**

@@ -117,6 +117,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.app.enclose.data.SnapDisplay
@@ -1205,7 +1206,7 @@ private fun SelectedClaimCard(
 
 
 @Composable
-private fun ControlPanel(
+internal fun ControlPanel(
     walk: TrackingManager.WalkState,
     testMode: Boolean,
     /**
@@ -1310,9 +1311,15 @@ private fun ControlPanel(
                 )
             }
 
+            // What there is to read scrolls when it doesn't fit; the buttons under
+            // it never do. In large text on a small phone the figures filled the
+            // screen, and End walk was squeezed out of it altogether.
+            val scrolling = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
             when (summary.status) {
                 PanelStatus.TRACKING, PanelStatus.DOUBTFUL, PanelStatus.READY -> {
-                    LiveStats(walk, injected = injectedWalk)
+                    Column(scrolling, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        LiveStats(walk, injected = injectedWalk)
+                    }
                     if (askingWatch) {
                         AskingWatch()
                     } else {
@@ -1326,17 +1333,21 @@ private fun ControlPanel(
 
                 // Location is the whole point of the app, so an explicit, actionable
                 // recovery path replaces the old one-line red warning.
-                PanelStatus.NO_LOCATION -> LocationBlock(
-                    location = location,
-                    action = summary.action,
-                    onRequestPermission = onRequestPermission,
-                    onOpenAppSettings = onOpenAppSettings,
-                    onOpenLocationSettings = onOpenLocationSettings,
-                )
+                PanelStatus.NO_LOCATION -> Column(scrolling, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    LocationBlock(
+                        location = location,
+                        action = summary.action,
+                        onRequestPermission = onRequestPermission,
+                        onOpenAppSettings = onOpenAppSettings,
+                        onOpenLocationSettings = onOpenLocationSettings,
+                    )
+                }
 
                 PanelStatus.IDLE -> {
-                    IdleBlock(onHowItWorks = onHowItWorks)
-                    ActivitySelector(selected = activityType, onSelect = onSelectActivity)
+                    Column(scrolling, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        IdleBlock(onHowItWorks = onHowItWorks)
+                        ActivitySelector(selected = activityType, onSelect = onSelectActivity)
+                    }
                     Button(
                         onClick = onStart,
                         modifier = Modifier.fillMaxWidth().height(54.dp),
@@ -2475,8 +2486,14 @@ private fun GpsAccuracyIndicator(accuracyMeters: Float?) {
 
 // --- Claim dialog ------------------------------------------------------------
 
+/**
+ * Names the loop just closed and claims it.
+ *
+ * A tap beside the dialog does nothing, and Back asks first, as Discard does: the
+ * loop is offered once, and either used to throw it away without a word.
+ */
 @Composable
-private fun ClaimDialog(
+internal fun ClaimDialog(
     pending: TrackingManager.PendingClaim,
     onClaim: (String, String) -> Unit,
     onDiscard: () -> Unit,
@@ -2488,8 +2505,24 @@ private fun ClaimDialog(
     var colorHex by rememberSaveable(pending.id) { mutableStateOf(CLAIM_PALETTE.first()) }
     val accent = hexColor(colorHex)
     val shape = MaterialTheme.shapes.extraLarge
+    var confirmingDiscard by rememberSaveable(pending.id) { mutableStateOf(false) }
 
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDiscard) {
+    if (confirmingDiscard) {
+        ConfirmDialog(
+            title = stringResource(R.string.claim_discard_title),
+            message = stringResource(R.string.claim_discard_body),
+            confirmLabel = stringResource(R.string.claim_discard),
+            destructive = true,
+            onConfirm = onDiscard,
+            onDismiss = { confirmingDiscard = false },
+        )
+        return
+    }
+
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = { confirmingDiscard = true },
+        properties = DialogProperties(dismissOnClickOutside = false),
+    ) {
         Surface(
             modifier = Modifier
                 .border(BorderStroke(2.5.dp, rememberFlowingGradient()), shape)
@@ -2644,7 +2677,7 @@ private fun ClaimDialog(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    TextButton(onClick = onDiscard, modifier = Modifier.weight(1f)) {
+                    TextButton(onClick = { confirmingDiscard = true }, modifier = Modifier.weight(1f)) {
                         Text(stringResource(R.string.claim_discard))
                     }
                     Button(
@@ -2740,7 +2773,7 @@ private data class StopChoice(val earlier: TrackingManager.EarlierLoop?)
  * one destructive choice, which asks again.
  */
 @Composable
-private fun StopDialog(
+internal fun StopDialog(
     walk: TrackingManager.WalkState,
     earlier: TrackingManager.EarlierLoop?,
     onClaimEarlier: () -> Unit,

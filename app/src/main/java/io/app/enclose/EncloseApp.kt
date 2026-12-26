@@ -1,6 +1,7 @@
 package io.app.enclose
 
 import android.app.Application
+import android.util.Log
 import io.app.enclose.data.BackupRepository
 import io.app.enclose.data.CityBoundaries
 import io.app.enclose.data.CityTagger
@@ -13,7 +14,6 @@ import io.app.enclose.data.ProfileRepository
 import io.app.enclose.data.SnapTagger
 import io.app.enclose.data.TerritoryRepository
 import io.app.enclose.data.UserSettings
-import io.app.enclose.data.VoidedWalk
 import io.app.enclose.data.VoidedWalkRepository
 import io.app.enclose.data.WalkProgressRepository
 import io.app.enclose.data.WalkRepository
@@ -24,8 +24,6 @@ import io.app.enclose.offline.OfflineTileCache
 import io.app.enclose.offline.OfflineTileSync
 import io.app.enclose.sync.NoBackendSyncApi
 import io.app.enclose.sync.RemoteSyncApi
-import io.app.enclose.tracking.TrackingManager
-import io.app.enclose.ui.toWalk
 import io.app.enclose.watch.WatchPublisher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,7 +54,7 @@ class EncloseApp : Application() {
      * The walk being recorded right now, mirrored to disk so a low-memory kill
      * mid-walk doesn't erase it. Read by [io.app.enclose.tracking.LocationService].
      */
-    val walkProgressRepository by lazy { WalkProgressRepository(database.walkProgressDao()) }
+    val walkProgressRepository by lazy { WalkProgressRepository(database.walkProgressDao(), voidedWalkRepository) }
 
     /**
      * Names the city each claim sits in. Shared so the map and profile screens
@@ -154,39 +152,18 @@ class EncloseApp : Application() {
         // Must run before any MapView is created.
         MapLibre.getInstance(this)
 
-        // These two react to the walk ending, and a walk can end with no screen
-        // open: Stop pressed on the watch while the phone is in a pocket. They
-        // used to live in EncloseViewModel, where a loop closed with the map
-        // screen gone was never saved. The process is alive whenever a walk is
+        // Stores every walk that ends. Here because a walk can end with no screen
+        // open: Stop pressed on the watch while the phone is in a pocket. It used
+        // to live in EncloseViewModel, where a loop closed with the map screen
+        // gone was never saved. The process is alive whenever a walk is
         // (LocationService is a foreground service), so the application is the
         // scope that always hears.
-
-        // Persist EVERY successful closed loop the moment it closes — offline,
-        // in local SQLite — whether or not the user goes on to claim it.
         applicationScope.launch {
-            TrackingManager.pendingClaim.collect { pending ->
-                if (pending != null) walkRepository.saveClosed(pending.toWalk(claimed = false))
-            }
-        }
-        // ...and every walk stopped without a claim, with the evidence it was
-        // judged on. Nothing is claimed, and nothing walked is erased either.
-        applicationScope.launch {
-            TrackingManager.unclaimedWalks.collect { r ->
-                voidedWalkRepository.save(
-                    VoidedWalk(
-                        id = r.id,
-                        path = r.path,
-                        startedAtEpochMs = r.startedAtEpochMs,
-                        voidedAtEpochMs = r.endedAtEpochMs,
-                        distanceMeters = r.distanceMeters,
-                        reason = VoidedWalk.Reason.of(r.reason.name),
-                        onFootMeters = r.onFootMeters,
-                        bridgedMeters = r.bridgedMeters,
-                        phoneSteps = r.phoneSteps,
-                        watchSteps = r.watchSteps,
-                    ),
-                )
-            }
+            EndedWalkSaver(
+                walks = walkRepository,
+                keptWalks = voidedWalkRepository,
+                onFailure = { Log.w("EndedWalkSaver", "An ended walk couldn't be stored; trying again", it) },
+            ).run()
         }
 
         // Demo mode (debug builds): a separate database, filled on first open.
