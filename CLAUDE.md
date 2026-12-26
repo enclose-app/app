@@ -33,12 +33,18 @@ get wrong. Prefer them over improvising:
 ./gradlew :wear:installDebug                # watch app — target the watch with ANDROID_SERIAL
 ./gradlew :app:testDebugUnitTest --tests "io.app.enclose.data.FootprintTest"   # one module: a filter that matches nothing in :wear fails it
 ./gradlew :app:testDebugUnitTest --tests "*.FootprintTest.the same loop claimed twice counts once"
+./gradlew :app:coverageSummary              # :app's unit tests with coverage; HTML in app/build/reports/coverage/test/debug
 ./gradlew lintDebug                         # Android lint (no ktlint/detekt configured)
 ./gradlew connectedDebugAndroidTest         # instrumented tests (needs a device)
 ```
 
 **Lint passes with 0 errors**, in `:app` and `:wear` both, so any error is yours.
 There are some 40 warnings, mostly newer library versions. See the `verify` skill.
+
+The README's coverage badge is `:app`'s line coverage on master, drawn by CI onto
+the `badges` branch (`.github/scripts/publish-coverage-badge.sh`). It counts every
+class, screens and Room's generated code included, which unit tests here can't
+reach, so read it by package: the logic packages are the ones meant to be high.
 
 Gradle's configuration cache is on (`gradle.properties`); adding
 configuration-phase side effects to build scripts will break it. `minSdk` is 33,
