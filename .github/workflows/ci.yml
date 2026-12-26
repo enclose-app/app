@@ -39,8 +39,9 @@ jobs:
 
       # coverageSummary measures :app's unit tests as they run and puts the
       # figures on the run's summary page; the HTML report is in `reports`.
+      # --continue: a failure in :app doesn't hide how :wear did, or the reverse.
       - name: Unit tests and debug build
-        run: ./gradlew testDebugUnitTest :watchlink:test :app:coverageSummary assembleDebug
+        run: ./gradlew testDebugUnitTest :watchlink:test :app:coverageSummary assembleDebug --continue
 
       - name: Keep the coverage figures
         if: github.event_name == 'push' && github.ref == 'refs/heads/master'
@@ -54,7 +55,7 @@ jobs:
       # Expected to pass with 0 errors (see CLAUDE.md). It reports rather than
       # gates: a lint error shows on this step but doesn't hold up a release.
       - name: Lint
-        run: ./gradlew lintDebug
+        run: ./gradlew lintDebug --continue
         continue-on-error: true
 
       - uses: actions/upload-artifact@v7
