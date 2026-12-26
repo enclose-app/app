@@ -51,13 +51,13 @@ fail the build. The project has no ktlint or detekt, and no lint baseline file.
   ./gradlew :app:testDebugUnitTest --tests "*.FootprintTest.the same loop claimed twice counts once"
   ```
   Test names are backtick-quoted Kotlin sentences; quote them as-is.
-- Unit tests are plain JVM JUnit4 — **no Robolectric**, so nothing touching
-  `Context`, `SharedPreferences`, or Room can be unit tested. The convention is to
-  extract the decision into pure Kotlin and test that: `Footprint`, `Coverage`,
+- Unit tests are JUnit4 on the JVM. What needs `Context`, `SharedPreferences`, Room
+  or Compose runs under Robolectric (extend `AppTest` for the real app object). The
+  convention for logic is still to extract the decision into pure Kotlin and test that: `Footprint`, `Coverage`,
   `StretchJudge`, `LoopVerdict`, `Place`, and `WalkProgressRecorder` (via the
   `WalkProgressStore` interface) all exist in that shape. JTS is pure Java and works fine in tests.
 - `TrackingManager` is a singleton `object`; tests that touch it must reset state
   in `@After` (see `TrackingManagerRestoreTest`).
-- Unit tests cannot reach the location service, the geocoder, the map, or the
-  migrations. When a change lands in those, say so plainly and use `device-check`
-  rather than implying the tests covered it.
+- Unit tests cannot reach real GPS and sensors, the geocoder, the map, the watch
+  link, or speed on a phone. When a change lands in those, say so plainly and use
+  `device-check` rather than implying the tests covered it.

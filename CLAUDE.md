@@ -43,8 +43,8 @@ There are some 40 warnings, mostly newer library versions. See the `verify` skil
 
 The README's coverage badge is `:app`'s line coverage on master, drawn by CI onto
 the `badges` branch (`.github/scripts/publish-coverage-badge.sh`). It counts every
-class, screens and Room's generated code included, which unit tests here can't
-reach, so read it by package: the logic packages are the ones meant to be high.
+class, the map screens and Room's generated code included, so read it by package:
+the logic packages are the ones meant to be high.
 
 Gradle's configuration cache is on (`gradle.properties`); adding
 configuration-phase side effects to build scripts will break it. `minSdk` is 33,
@@ -55,10 +55,9 @@ need fallbacks (lint `NewApi`/`InlinedApi` lists them at a lower `minSdk`).
 
 ## Testing conventions
 
-Unit tests are plain JVM JUnit4 and there is **no Robolectric**, so nothing
-touching `Context`, `SharedPreferences`, Room, or Play Services can be unit
-tested. The established response is to *extract the decision into pure Kotlin and
-test that*, leaving the Android shell thin:
+Unit tests are JUnit4 on the JVM. **Decisions are extracted into pure Kotlin and
+tested as that**, leaving the Android shell thin — it is what makes them quick to
+test in every combination, and new logic should follow it:
 
 | Pure unit | Tested by | Kept testable by |
 |---|---|---|
@@ -112,9 +111,29 @@ test that*, leaving the Android shell thin:
 JTS is pure Java and works fine in JVM tests. `TrackingManager` is a singleton
 `object`, so tests touching it must reset state in `@After`.
 
-**What unit tests cannot reach:** the location service, the geocoder, the map,
-migrations, and anything in `UserSettings`. When a change lands there, say so and
-use `device-check` — don't imply the suite covered it. `ExampleUnitTest.java` and
+**What needs Android itself runs under Robolectric**, on real SQLite, so storage
+and the wiring between the pure units are covered too:
+
+| Test | What it holds |
+|---|---|
+| `MigrationTest` | a database of every exported version, filled, opened by the real migrations; a version bump fails it until it is added |
+| `StorageRobustnessTest` | very long routes, damaged rows, backup round trips, restores over existing data |
+| `AppTest` (base class) | runs the real `EncloseApp` and view models; `NoMapLibre` stands in for the native map |
+| `WalkSavingTest`, `EndedWalkSaverTest` | Stop → database, with the screen closed or the disk full |
+| `LocationServiceTest` | the restart after a kill, and that stopping leaves one record |
+| `FilesInAndOutTest` | backup and GPX through real files |
+| `UnfinishedWalkTest` | the offer to resume a walk the phone died on, and that no answer loses it |
+| `ScreensTest` | screens drawn and pressed; real text sizes need `GraphicsMode.NATIVE` |
+| `DamagedFilesTest`, `TrackingSoakTest`, `OddShapesTest` | thousands of random inputs from fixed seeds, so a failure repeats |
+
+`robolectric.properties` uses a plain `Application`, since `EncloseApp` loads
+MapLibre's native library; extend `AppTest` for the real one. JaCoCo needs
+`isIncludeNoLocationClasses` (set in `app/build.gradle.kts`) to see these tests.
+
+**What unit tests still cannot reach:** real GPS and step sensors, the system's own
+rules about starting services, the real geocoder, the map and its drawing, the
+Data Layer, and how fast anything is on a phone. When a change lands there, say so
+and use `device-check` — don't imply the suite covered it. `ExampleUnitTest.java` and
 `ExampleInstrumentedTest.java` are leftover template files.
 
 ## Architecture
@@ -176,10 +195,12 @@ This is the core flow and it spans four files:
    and, when a stretch is in doubt, asks the watch for its last ones too
    (`WatchStepRequests.gatherLastSteps`; see "Watch companion").
 4. What `TrackingManager` deliberately can't do is split by whether it needs a
-   screen. `EncloseApp` (on `applicationScope`, for the life of the process)
-   **persists every closed loop** and **keeps every walk stopped without a
-   claim** — a walk can end with the map screen gone (Stop on the watch), and
-   these used to live in the view model, where such a walk was never saved.
+   screen. `EndedWalkSaver` (started by `EncloseApp` on `applicationScope`, for the
+   life of the process) **persists every closed loop** and **keeps every walk
+   stopped without a claim** — a walk can end with the map screen gone (Stop on
+   the watch), and these used to live in the view model, where such a walk was
+   never saved. It works through `TrackingManager.unsaved`, where an ended walk
+   stays until `markSaved`, and tries again when a save fails.
    `EncloseViewModel` keeps the rest: starting and stopping the service from the
    UI (ending a walk runs on `applicationScope`, so it survives the screen going),
    the claim itself, and explaining a walk kept without one.
@@ -219,7 +240,7 @@ None of this is reachable from a unit test end to end — the permission reads, 
 Two consequences to preserve when editing:
 
 - **Every closed loop is persisted immediately** as a `Walk` row, before the user
-  decides whether to claim it (`EncloseApp.onCreate` collecting `pendingClaim`).
+  decides whether to claim it (`EndedWalkSaver`).
   Not the view model: it must run with no screen open.
   `confirmClaim` then re-saves it with `claimed = true` using the *same id*,
   which is also the `Territory` id — walks and territories are linked by id.
@@ -357,14 +378,24 @@ this as a standing constraint rather than a past fix:
 - **A walk is never voided.** Nothing the app decides ends a walk — see
   "Anti-cheat" below. A walk stopped without a claim (Save; Stop away from the
   start with no loop behind it; a loop with too much of it bridged) is handed
-  over on `unclaimedWalks` with its route, times, steps and the split that
-  decided it, and `EncloseApp` keeps it in `voided_walks` (`VoidedWalk`). It is
+  over with its route, times, steps and the split that
+  decided it, and `EndedWalkSaver` keeps it in `voided_walks` (`VoidedWalk`). It is
   kept apart from `walks` on purpose — everything reading `walks` assumes a
   closed loop. Profile lists them under "Walks that didn't count", with Share as
   GPX and a confirmed Delete. Rows the old motion gate voided (`VEHICLE`,
   `TOO_FAST`, `UNVERIFIED_GAP`) are left as they were and still read back.
   `VoidedWalk.Reason` mirrors `UnclaimedReason` by name, since `data` doesn't
   import `tracking`; `TrackingManagerStopTest` pins the mapping.
+
+- **The claim dialog doesn't lose a loop by accident.** It is offered once, so a tap
+  beside it does nothing, and Back and Discard both ask first.
+- **Edits write one column** (`TerritoryDao.updateName`, `updateNotes`,
+  `updateColor`), never the whole row from the copy on screen, which undid
+  whatever had changed since that copy was read.
+- **A row can be any length.** Android reads rows through a 2 MB window and throws
+  on a longer one, so one very long route crashed every launch. The database is
+  opened through `BigRowsOpenHelperFactory`; a migration reading geometry calls
+  `withRoomForBigRows()` itself.
 
 A walked territory can't be re-created from the couch, which is what makes these
 different from ordinary state. Weigh any change here accordingly.
@@ -386,6 +417,27 @@ manager free of Android and DB types. On restart
 calls `recorder.adopt(...)` so neither the restored path nor its step reports
 are written twice; with nothing to restore it stops itself rather than burning
 battery on fixes nobody will keep.
+
+The recording is cleared only once what came of the walk is stored
+(`TrackingManager.awaitSaved`), and only if it is still that walk's
+(`WalkProgressStore.clear(startedAt)`). A write that fails is logged and made up for
+with the next fix.
+
+A reboot, a flat battery or a forced stop doesn't restart the service. **The app
+then offers the walk when it opens** (`EncloseViewModel.unfinishedWalk`,
+`UnfinishedWalkDialog`; after a restore that brought one back, too): Resume
+(`LocationService.resume`), Save without claiming, or Not now, which touches nothing
+and is asked again at the next launch. Any walk starting withdraws the offer, and
+`WalkProgressRepository.begin` keeps the leftover among the walks that didn't count
+(`VoidedWalk.Reason.INTERRUPTED`) instead of erasing it. There is no Discard: a kept
+walk can be deleted from the profile.
+
+**A gap resumed by hand counts only if steps cover it**
+(`MotionEvidence.NOT_RECORDED`, stored on the point after it). It can be hours long,
+and any drive is walking pace over enough of them, so the rule that slow gaps count
+would hand out ground for pressing Resume at the far end of a bus ride. Otherwise it
+is bridged, under the same 20% limit, which the dialog says before Resume is pressed.
+A restart by Android itself stays an ordinary gap.
 
 `restore` recomputes distance, `hasLeftStart`, `canCloseLoop` and every
 stretch's label from the stored points and steps rather than storing them, so
@@ -792,8 +844,9 @@ outside the file, and `OfflineTileSync` skips any city it finds a row for — so
 restoring the rows would mean those cities never download again. The report says
 so rather than leaving it to be discovered.
 
-Unit tests cover the format; the database half needs `device-check` (the round
-trip that matters is export → `pm clear` → restore).
+Rows without an id get one made from their content, so they neither replace each
+other nor double on a second restore. Unit tests cover the format, damaged files
+and the round trip through a wiped database (`FilesInAndOutTest`).
 
 ### Offline tiles
 

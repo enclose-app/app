@@ -80,6 +80,30 @@ class TrackingManagerRestoreTest {
     }
 
     @Test
+    fun `only a walk resumed by hand marks the way to its next point as not recorded`() {
+        val path = line(pointCount = 20, spacingMeters = 30.0)
+        val further = line(pointCount = 60, spacingMeters = 30.0)
+        for (byHand in listOf(true, false)) {
+            TrackingManager.restore(
+                path, startedAtMs = 1L, ActivityType.WALK,
+                track = path.indices.map { TrackPoint(atEpochMs = 1L + it * 20_000L) },
+                byHand = byHand,
+            )
+            // An hour later, a kilometre on.
+            TrackingManager.onLocation(further[52], accuracyMeters = 5f, atElapsedMs = 1_000L, atEpochMs = 4_000_000L)
+            val state = TrackingManager.walk.value
+            assertTrue(state.track.last().afterGap)
+            assertEquals(if (byHand) MotionEvidence.NOT_RECORDED else null, state.track.last().motion)
+            assertEquals(byHand, state.bridgedMeters > 0)
+            assertFalse("What the walker is doing now isn't in doubt", state.doubtful)
+
+            // It is said of that one stretch, not of the ones after it.
+            TrackingManager.onLocation(further[53], accuracyMeters = 5f, atElapsedMs = 21_000L, atEpochMs = 4_020_000L)
+            assertEquals(null, TrackingManager.walk.value.track.last().motion)
+        }
+    }
+
+    @Test
     fun `an empty path is refused and changes nothing`() {
         assertFalse(TrackingManager.restore(emptyList(), startedAtMs = 1L, ActivityType.WALK))
         assertFalse(TrackingManager.walk.value.isTracking)

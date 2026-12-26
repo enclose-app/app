@@ -94,7 +94,7 @@
         <item quantity="other">%1$d records the backup also had were replaced with its version.</item>
     </plurals>
     <string name="restore_profile">Your profile and settings came back too.</string>
-    <string name="restore_walk_resumed">It also held a walk that was still being recorded — it\'s back, and will carry on from where it stopped the next time you start recording.</string>
+    <string name="restore_walk_resumed">It also held an unfinished walk. The map will ask whether to resume it.</string>
     <string name="restore_walk_skipped">It also held an unfinished walk, which was left alone: this device already has one, and overwriting it would lose those points.</string>
     <plurals name="restore_damaged_skipped">
         <item quantity="one">%1$d walk in the file was damaged and couldn\'t be read, so it was left out.</item>

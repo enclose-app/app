@@ -51,7 +51,7 @@ class WalkProgressRecorderTest {
     @Test
     fun `an adopted session does not rewrite the restored path`() = runBlocking {
         // What LocationService does after restoring three points from disk.
-        recorder.adopt(pointCount = 3)
+        recorder.adopt(startedAtEpochMs = 1_000L, pointCount = 3)
         recorder.onState(tracking(path(3)))
 
         assertEquals("The restored path is already stored", 0, store.appendCalls)
@@ -112,7 +112,7 @@ class WalkProgressRecorderTest {
             StepInterval(StepSource.PHONE, 0L, 10_000L, 14),
             StepInterval(StepSource.PHONE, 10_000L, 20_000L, 15),
         )
-        recorder.adopt(pointCount = 2, stepCount = 2)
+        recorder.adopt(startedAtEpochMs = 1_000L, pointCount = 2, stepCount = 2)
         recorder.onState(tracking(path(2), steps = restored))
 
         assertEquals(0, store.stepAppendCalls)
@@ -140,7 +140,7 @@ class WalkProgressRecorderTest {
 
     @Test
     fun `an adopted session does not rewrite the restored climb`() = runBlocking {
-        recorder.adopt(pointCount = 3, elevationGainMeters = 40.0, movingMs = 90_000L)
+        recorder.adopt(startedAtEpochMs = 1_000L, pointCount = 3, elevationGainMeters = 40.0, movingMs = 90_000L)
         recorder.onState(tracking(path(3), climb = 40.0, movingMs = 90_000L))
 
         assertEquals("Already on disk", 0, store.elevationWrites)
@@ -239,7 +239,7 @@ class WalkProgressRecorderTest {
             this.steps += steps
         }
 
-        override suspend fun clear() {
+        override suspend fun clear(startedAtEpochMs: Long) {
             clears++
         }
     }

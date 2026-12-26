@@ -92,8 +92,11 @@ object GpxImporter {
             val close = gpx.indexOf('>', nameEnd)
             if (close < 0) break
 
-            val lat = attribute(gpx, nameEnd, close, "lat")?.toDoubleOrNull()
-            val lng = attribute(gpx, nameEnd, close, "lon")?.toDoubleOrNull()
+            // Cut out before searching: a search of the whole file for an
+            // attribute this tag lacks reads on to the end of it, once per tag.
+            val attributes = gpx.substring(nameEnd, close)
+            val lat = attribute(attributes, "lat")?.toDoubleOrNull()
+            val lng = attribute(attributes, "lon")?.toDoubleOrNull()
             // A point without usable coordinates is not a point. Skipping it
             // keeps the rest of a slightly malformed file importable, which
             // matters more than being strict about a dev-mode convenience.
@@ -117,30 +120,31 @@ object GpxImporter {
         index >= gpx.length || !(gpx[index].isLetterOrDigit() || gpx[index] == '_' || gpx[index] == '-')
 
     /**
-     * The value of [name] among the attributes between [from] and [until].
+     * The value of [name] in [attributes], everything between a tag's name and
+     * its `>`.
      *
      * Tolerates the spacing and quoting real files use. Order isn't fixed by the
      * spec — `lon` before `lat` is perfectly legal — so each is found on its own
      * rather than by matching the pair.
      */
-    private fun attribute(gpx: String, from: Int, until: Int, name: String): String? {
-        var at = from
-        while (at < until) {
-            val found = gpx.indexOf(name, at, ignoreCase = true)
-            if (found < 0 || found >= until) return null
+    private fun attribute(attributes: String, name: String): String? {
+        var at = 0
+        while (at < attributes.length) {
+            val found = attributes.indexOf(name, at, ignoreCase = true)
+            if (found < 0) return null
             // Must be a whole attribute name: `lat` inside `xlat` is not one.
-            val startsCleanly = found == 0 || !gpx[found - 1].isLetterOrDigit()
+            val startsCleanly = found == 0 || !attributes[found - 1].isLetterOrDigit()
             var i = found + name.length
-            while (i < until && gpx[i].isWhitespace()) i++
-            if (startsCleanly && i < until && gpx[i] == '=') {
+            while (i < attributes.length && attributes[i].isWhitespace()) i++
+            if (startsCleanly && i < attributes.length && attributes[i] == '=') {
                 i++
-                while (i < until && gpx[i].isWhitespace()) i++
-                if (i >= until) return null
-                val quote = gpx[i]
+                while (i < attributes.length && attributes[i].isWhitespace()) i++
+                if (i >= attributes.length) return null
+                val quote = attributes[i]
                 if (quote != '"' && quote != '\'') return null
-                val end = gpx.indexOf(quote, i + 1)
-                if (end < 0 || end > until) return null
-                return gpx.substring(i + 1, end).trim()
+                val end = attributes.indexOf(quote, i + 1)
+                if (end < 0) return null
+                return attributes.substring(i + 1, end).trim()
             }
             at = found + 1
         }

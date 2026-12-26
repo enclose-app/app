@@ -179,6 +179,12 @@ class Converters {
     @TypeConverter
     fun fromSyncStatus(status: SyncStatus): String = status.name
 
+    /**
+     * An unknown name reads as PENDING, as [io.app.enclose.export.Backup] reads
+     * one: thrown here, it would take down the whole query, not one row — and
+     * sending a row twice costs a request, where skipping it loses the row.
+     */
     @TypeConverter
-    fun toSyncStatus(value: String): SyncStatus = SyncStatus.valueOf(value)
+    fun toSyncStatus(value: String): SyncStatus =
+        SyncStatus.entries.firstOrNull { it.name == value } ?: SyncStatus.PENDING
 }

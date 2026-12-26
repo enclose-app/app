@@ -8,6 +8,9 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 /**
@@ -214,6 +217,34 @@ object TrackingManager {
         val watchSteps: Int?,
     )
 
+    /** A walk that ended with something to keep. */
+    sealed interface EndedWalk {
+        val id: String
+
+        data class Closed(val claim: PendingClaim) : EndedWalk {
+            override val id get() = claim.id
+        }
+
+        data class Unclaimed(val recording: UnclaimedRecording) : EndedWalk {
+            override val id get() = recording.id
+        }
+    }
+
+    /**
+     * Ended walks nobody has stored yet, oldest first. A walk stays here until
+     * [markSaved], and the recording of it on disk is only cleared once this is
+     * empty ([awaitSaved]) — so between Stop and the save there is never a moment
+     * when a walk exists in memory alone.
+     */
+    private val _unsaved = MutableStateFlow<List<EndedWalk>>(emptyList())
+    val unsaved: StateFlow<List<EndedWalk>> = _unsaved.asStateFlow()
+
+    fun markSaved(id: String) = _unsaved.update { walks -> walks.filterNot { it.id == id } }
+
+    /** Wait for every ended walk to be stored. False when that takes too long to count on. */
+    suspend fun awaitSaved(): Boolean =
+        withTimeoutOrNull(SAVE_TIMEOUT_MS) { _unsaved.first { it.isEmpty() } } != null
+
     private val _walk = MutableStateFlow(WalkState())
     val walk: StateFlow<WalkState> = _walk.asStateFlow()
 
@@ -275,6 +306,9 @@ object TrackingManager {
      */
     private var gapPending = false
 
+    /** That gap ends with the walker resuming by hand — see [MotionEvidence.NOT_RECORDED]. */
+    private var notRecordedPending = false
+
     /** Wall clock minus the monotonic one, for fixes that arrive with no epoch time. */
     private var epochBaseMs: Long? = null
 
@@ -321,6 +355,12 @@ object TrackingManager {
         /** What was known about each point; shorter (or empty) for points stored without it. */
         track: List<TrackPoint> = emptyList(),
         steps: List<StepInterval> = emptyList(),
+        /**
+         * The walker asked for it, some time after recording stopped, rather
+         * than Android restarting the recorder at once. The ground in between is
+         * then only counted when steps cover it.
+         */
+        byHand: Boolean = false,
     ): Boolean {
         if (path.isEmpty()) return false
 
@@ -365,6 +405,7 @@ object TrackingManager {
         )
         if (path.size >= 2) state = judged(state)
         gapPending = true
+        notRecordedPending = byHand
         _walk.value = state.copy(readyToClose = false)
         return true
     }
@@ -667,6 +708,7 @@ object TrackingManager {
             // Within a few metres of where the signal went: no ground was
             // crossed unseen, so there is no gap to judge.
             gapPending = false
+            notRecordedPending = false
             return state.copy(
                 current = point,
                 distanceToStartMeters = toStart,
@@ -683,7 +725,9 @@ object TrackingManager {
             List(state.path.size) { i -> state.track.getOrNull(i) ?: TrackPoint(atEpochMs = null) }
         }
         val afterGap = info.afterGap || gapPending
+        val motion = if (notRecordedPending) MotionEvidence.NOT_RECORDED else info.motion
         gapPending = false
+        notRecordedPending = false
         // Counted on foot until judged otherwise: the stretch still being walked
         // hasn't been judged yet, and most never will be anything else.
         val onFoot = state.onFootMeters + segment
@@ -692,7 +736,7 @@ object TrackingManager {
 
         val next = state.copy(
             path = state.path + point,
-            track = track + info.copy(afterGap = afterGap),
+            track = track + info.copy(afterGap = afterGap, motion = motion),
             current = point,
             distanceMeters = state.distanceMeters + segment,
             onFootMeters = onFoot,
@@ -746,7 +790,8 @@ object TrackingManager {
             onFootMeters = onFoot,
             bridgedMeters = runs.sumOf { Geo.distanceMeters(path[it.first], path[it.last]) },
             doubtfulRuns = runs,
-            doubtReason = stretches.lastOrNull()?.reason,
+            // What the walker is doing now, which a hole in the recording isn't.
+            doubtReason = stretches.lastOrNull()?.reason.takeUnless { it == DoubtReason.NOT_RECORDED },
             distanceToStartMeters = toStart,
             hasLeftStart = leftStart,
             canCloseLoop = canClose,
@@ -772,6 +817,7 @@ object TrackingManager {
         trustedAtElapsedMs = null
         trustedAccuracyMeters = null
         gapPending = false
+        notRecordedPending = false
         epochBaseMs = null
         judgedUntil = 0
     }
@@ -858,14 +904,7 @@ object TrackingManager {
         val trimmed = claim.startIndex > 0 ||
             claim.endIndex < state.path.lastIndex ||
             split.bridges.isNotEmpty()
-        // Stop tracking but keep the closed ring on screen as a preview.
-        _walk.value = WalkState(
-            isTracking = false,
-            path = ring,
-            start = ring.first(),
-            hadSignalGap = state.hadSignalGap,
-        )
-        _pendingClaim.value = PendingClaim(
+        val pending = PendingClaim(
             id = UUID.randomUUID().toString(),
             ring = ring,
             areaSqMeters = Geo.polygonAreaSqMeters(ring),
@@ -889,6 +928,16 @@ object TrackingManager {
             stepsCoveredGap = split.stepsCoveredGap,
             recordedTrack = state.path.takeIf { trimmed },
         )
+        // Before the walk ends below, which is what clears it from the disk.
+        _unsaved.update { it + EndedWalk.Closed(pending) }
+        // Stop tracking but keep the closed ring on screen as a preview.
+        _walk.value = WalkState(
+            isTracking = false,
+            path = ring,
+            start = ring.first(),
+            hadSignalGap = state.hadSignalGap,
+        )
+        _pendingClaim.value = pending
     }
 
     /** End the walk without a claim, handing over everything it recorded first. */
@@ -896,22 +945,22 @@ object TrackingManager {
         // Taken before the reset below, which would otherwise erase it. A walk
         // with nothing on the ground has nothing to keep.
         if (state.path.size >= 2) {
-            _unclaimedWalks.tryEmit(
-                UnclaimedRecording(
-                    id = UUID.randomUUID().toString(),
-                    path = state.path,
-                    startedAtEpochMs = state.startedAtMs,
-                    endedAtEpochMs = System.currentTimeMillis(),
-                    distanceMeters = state.distanceMeters,
-                    reason = verdict.reason,
-                    activityType = state.activityType,
-                    onFootMeters = verdict.split.onFootMeters,
-                    bridgedMeters = verdict.split.bridgedMeters,
-                    bridgedShare = verdict.bridgedShare,
-                    phoneSteps = verdict.split.phoneSteps,
-                    watchSteps = verdict.split.watchSteps,
-                ),
+            val recording = UnclaimedRecording(
+                id = UUID.randomUUID().toString(),
+                path = state.path,
+                startedAtEpochMs = state.startedAtMs,
+                endedAtEpochMs = System.currentTimeMillis(),
+                distanceMeters = state.distanceMeters,
+                reason = verdict.reason,
+                activityType = state.activityType,
+                onFootMeters = verdict.split.onFootMeters,
+                bridgedMeters = verdict.split.bridgedMeters,
+                bridgedShare = verdict.bridgedShare,
+                phoneSteps = verdict.split.phoneSteps,
+                watchSteps = verdict.split.watchSteps,
             )
+            _unsaved.update { it + EndedWalk.Unclaimed(recording) }
+            _unclaimedWalks.tryEmit(recording)
         }
         resetPerWalk()
         _walk.value = WalkState(isTracking = false)
@@ -947,10 +996,14 @@ object TrackingManager {
         return Geo.distanceMeters(previous, point) / ((atElapsedMs - previousAt) / 1000.0)
     }
 
-    /** Clears the pending claim and resets the map to idle (claim or discard). */
+    /**
+     * Clears the pending claim and resets the map to idle (claim or discard).
+     * Unless another walk is running by now — the watch can start one while the
+     * dialog about the last loop is still open, and answering it wiped the walk.
+     */
     fun clearPending() {
         _pendingClaim.value = null
-        _walk.value = WalkState()
+        if (!_walk.value.isTracking) _walk.value = WalkState()
     }
 
     // --- Effective thresholds (relaxed while tap-testing) ---------------------
@@ -986,6 +1039,8 @@ object TrackingManager {
      */
     private const val HOLD_CONFIRM_MS = 10_000L
     private const val HOLD_MIN_FIXES = 3
+    /** Far longer than a write takes; past it the storage isn't working. */
+    private const val SAVE_TIMEOUT_MS = 10_000L
     /** Fixes closer than this to the previous point are treated as noise. */
     private const val MIN_MOVE_METERS = 4.0
 

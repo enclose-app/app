@@ -73,6 +73,18 @@
     <string name="stop_save_body_walk">Save this walk to keep its route under Walks that didn\'t count, or keep walking.</string>
     <string name="stop_save_body_run">Save this run to keep its route under Walks that didn\'t count, or keep running.</string>
     <string name="stop_save_body_ride">Save this ride to keep its route under Walks that didn\'t count, or keep riding.</string>
+    <!-- Offered when the app opens and a walk's recording had stopped before it was ended (the phone restarted, or ran out of battery). -->
+    <string name="unfinished_title_walk">Unfinished walk</string>
+    <string name="unfinished_title_run">Unfinished run</string>
+    <string name="unfinished_title_ride">Unfinished ride</string>
+    <!-- %1$s: how far it got, with unit, e.g. 1.24 km. %2$s: when its last point was recorded, e.g. "Today 14:32" or "4 days ago". -->
+    <string name="unfinished_body">Recording stopped before you ended it, after %1$s. Last recorded: %2$s.</string>
+    <!-- %1$d: the largest part of a loop that may be straight lines, in percent. -->
+    <string name="unfinished_gap">If you resume, a straight line joins that point to where you are now. Lines like that can make up at most %1$d%% of a loop you claim.</string>
+    <string name="unfinished_resume_walk">Resume walk</string>
+    <string name="unfinished_resume_run">Resume run</string>
+    <string name="unfinished_resume_ride">Resume ride</string>
+    <string name="unfinished_later">Not now</string>
     <string name="stop_claim_earlier">Claim that loop</string>
     <string name="stop_save">Save without claiming</string>
     <string name="stop_keep_walk">Keep walking</string>

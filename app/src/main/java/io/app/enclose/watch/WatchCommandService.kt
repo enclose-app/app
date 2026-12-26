@@ -58,8 +58,8 @@ class WatchCommandService : WearableListenerService() {
             // A walk fed by map taps or a GPX replay never started the service,
             // and starting a service just to stop it is refused from the
             // background. Either way there is nothing to stop, so a refusal is
-            // not a failure.
-            runCatching { LocationService.stop(app) }
+            // not a failure, and stop() treats it as none.
+            LocationService.stop(app)
         }
     }
 }

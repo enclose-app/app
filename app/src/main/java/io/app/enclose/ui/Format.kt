@@ -25,11 +25,15 @@ import kotlin.math.roundToInt
  * unit and the number (decimal separator, digit grouping) follow the device's
  * language — in Compose, take the receiver from `LocalResources.current`.
  * Elapsed time and colours have no words in them and need no receiver.
+ *
+ * A figure that isn't a number reads "—". Rounding one throws, and thrown here
+ * it takes the whole screen with it.
  */
 
 /** Area as "1.24 km²" past a km², otherwise whole "840 m²". */
 internal fun Resources.formatArea(sqMeters: Double): String =
-    if (sqMeters >= 1_000_000) getString(R.string.unit_area_km2, sqMeters / 1_000_000.0)
+    if (sqMeters.isNaN()) EM_DASH
+    else if (sqMeters >= 1_000_000) getString(R.string.unit_area_km2, sqMeters / 1_000_000.0)
     else getString(R.string.unit_area_m2, sqMeters.roundToInt())
 
 /**
@@ -98,7 +102,8 @@ internal fun Resources.formatCoordinates(point: LatLng): String {
 
 /** Distance as "1.24 km" past a km, otherwise whole "840 m". */
 internal fun Resources.formatDistance(meters: Double): String =
-    if (meters >= 1000) getString(R.string.unit_distance_km, meters / 1000.0)
+    if (meters.isNaN()) EM_DASH
+    else if (meters >= 1000) getString(R.string.unit_distance_km, meters / 1000.0)
     else getString(R.string.unit_distance_m, meters.roundToInt())
 
 /**
@@ -108,7 +113,8 @@ internal fun Resources.formatDistance(meters: Double): String =
  * stop a long day being mistaken for a short one at a glance.
  */
 internal fun Resources.formatClimb(meters: Double): String =
-    getString(R.string.unit_climb, meters.roundToInt())
+    if (meters.isNaN()) EM_DASH
+    else getString(R.string.unit_climb, meters.roundToInt())
 
 /** Elapsed time as mm:ss, or h:mm:ss once past an hour. */
 internal fun formatElapsed(ms: Long): String {
@@ -123,7 +129,7 @@ internal fun formatElapsed(ms: Long): String {
 /** Average pace as "m:ss /km"; "—" until there's meaningful distance. */
 internal fun Resources.formatPace(distanceMeters: Double, elapsedMs: Long): String {
     val km = distanceMeters / 1000.0
-    if (km < 0.01 || elapsedMs <= 0) return EM_DASH
+    if (km.isNaN() || km < 0.01 || elapsedMs <= 0) return EM_DASH
     val secPerKm = (elapsedMs / 1000.0) / km
     if (secPerKm.isInfinite() || secPerKm > 5940) return EM_DASH // cap at 99:00
     val m = (secPerKm / 60).toInt()

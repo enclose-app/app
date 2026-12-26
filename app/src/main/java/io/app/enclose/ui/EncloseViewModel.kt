@@ -3,6 +3,8 @@ package io.app.enclose.ui
 import android.app.Application
 import android.content.res.Resources
 import android.net.Uri
+import android.util.Log
+import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.app.enclose.R
@@ -36,11 +38,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import java.io.InputStream
@@ -59,6 +64,7 @@ class EncloseViewModel(app: Application) : AndroidViewModel(app) {
     private val snapTagger = (app as EncloseApp).snapTagger
     private val offlineTileSync = (app as EncloseApp).offlineTileSync
     private val backupRepository = (app as EncloseApp).backupRepository
+    private val walkProgressRepository = (app as EncloseApp).walkProgressRepository
 
     /** Everything remembered between launches. See [UserSettings]. */
     private val settings = (app as EncloseApp).settings
@@ -323,6 +329,69 @@ class EncloseViewModel(app: Application) : AndroidViewModel(app) {
         _recordingFailure.value = null
     }
 
+    /**
+     * A walk an earlier run of the app left unfinished, to be resumed or saved.
+     * Android restarts the recorder itself after most kills and the walk is simply
+     * still running; this is for the rest — a reboot, a flat battery, a forced
+     * stop. Until it is answered it stays on disk, and is offered again next time.
+     */
+    private val _unfinishedWalk = MutableStateFlow<UnfinishedWalk?>(null)
+    val unfinishedWalk: StateFlow<UnfinishedWalk?> = _unfinishedWalk.asStateFlow()
+
+    init {
+        viewModelScope.launch { lookForUnfinishedWalk() }
+        // Any walk starting settles it: either it is the unfinished one, or
+        // beginning the new one keeps it (WalkProgressRepository.begin).
+        viewModelScope.launch {
+            TrackingManager.walk.collect { if (it.isTracking) _unfinishedWalk.value = null }
+        }
+    }
+
+    private suspend fun lookForUnfinishedWalk() {
+        // A walk that just ended is still on disk until it is stored elsewhere.
+        if (!TrackingManager.awaitSaved()) return
+        val left = runCatching { walkProgressRepository.load() }.getOrNull()
+        _unfinishedWalk.value = left?.let(UnfinishedWalk::of)?.takeUnless { TrackingManager.walk.value.isTracking }
+    }
+
+    /** Not now: nothing is touched, and it is offered again the next time the app opens. */
+    fun dismissUnfinishedWalk() {
+        _unfinishedWalk.value = null
+    }
+
+    /** Carry the unfinished walk on from here. The service reads it back and records on. */
+    fun resumeUnfinishedWalk() {
+        _unfinishedWalk.value = null
+        if (TrackingManager.walk.value.isTracking) return
+        _recordingFailure.value = null
+        _injectedWalk.value = false
+        LocationService.resume(getApplication())
+        viewModelScope.launch {
+            // Android can refuse the service. The walk is still on disk, so say so
+            // the only useful way: by offering it again.
+            withTimeoutOrNull(RESUME_TIMEOUT_MS) { TrackingManager.walk.first { it.isTracking } }
+                ?: lookForUnfinishedWalk()
+        }
+    }
+
+    /** End the unfinished walk as a record without a claim. False, and still offered, if that failed. */
+    suspend fun saveUnfinishedWalk(): Boolean {
+        val offered = _unfinishedWalk.value
+        _unfinishedWalk.value = null
+        // Picked up by the service in the meantime: it is the walk being recorded.
+        if (TrackingManager.walk.value.isTracking) return false
+        return try {
+            walkProgressRepository.keepUnfinished()
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("EncloseViewModel", "The unfinished walk couldn't be saved", e)
+            _unfinishedWalk.value = offered
+            false
+        }
+    }
+
     /** A closed loop awaiting the user's claim decision (drives the modal). */
     val pendingClaim: StateFlow<TrackingManager.PendingClaim?> = TrackingManager.pendingClaim
 
@@ -343,9 +412,14 @@ class EncloseViewModel(app: Application) : AndroidViewModel(app) {
         settings.seenIntro = true
     }
 
+    /** A claim is being stored, so a second press of the button does nothing. */
+    private var claiming = false
+
     /** User confirmed the modal: persist with their chosen name/color and sync. */
     fun confirmClaim(name: String, colorHex: String) {
         val pending = TrackingManager.pendingClaim.value ?: return
+        if (claiming) return
+        claiming = true
         val newRing = pending.ring
         // Share the id with the persisted walk so the two are linked.
         val territory = Territory(
@@ -359,13 +433,28 @@ class EncloseViewModel(app: Application) : AndroidViewModel(app) {
             colorHex = colorHex,
             syncStatus = SyncStatus.PENDING,
         )
-        TrackingManager.clearPending()
-        viewModelScope.launch {
-            // Mark the already-recorded walk as claimed (race-safe upsert).
-            walkRepository.saveClaimed(pending.toWalk(claimed = true))
-            // The claim on its own. Claims are layers: one that overlaps older
-            // claims is drawn over them and takes nothing from any of them.
-            repository.claim(territory)
+        // The application's scope: on the screen's own, closing the app right
+        // after pressing Claim cancelled the save and the claim was never made.
+        (getApplication() as EncloseApp).applicationScope.launch(Dispatchers.Main.immediate) {
+            try {
+                // The claim on its own. Claims are layers: one that overlaps older
+                // claims is drawn over them and takes nothing from any of them.
+                // First of the two, so a crash between them can't leave a walk
+                // marked as claimed with no claim to show for it.
+                repository.claim(territory)
+                // Mark the already-recorded walk as claimed (race-safe upsert).
+                walkRepository.saveClaimed(pending.toWalk(claimed = true))
+                if (TrackingManager.pendingClaim.value?.id == pending.id) TrackingManager.clearPending()
+            } catch (e: Exception) {
+                // Storage is full or failing. The dialog is still up, so the loop
+                // can be claimed once there's room.
+                if (e is CancellationException) throw e
+                Log.w("EncloseViewModel", "The claim couldn't be stored", e)
+                Toast.makeText(getApplication(), R.string.claim_not_saved, Toast.LENGTH_LONG).show()
+                return@launch
+            } finally {
+                claiming = false
+            }
             SyncScheduler.requestSync(getApplication())
             _claimEvents.tryEmit(territory)
             // Name the city afterwards: it needs a network, and the claim — the
@@ -853,13 +942,18 @@ class EncloseViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
 
+            // Caught, for the largest files: a whole backup is held in memory
+            // while it is read, and running out of it would take the app down.
             val decoded = withContext(Dispatchers.Default) {
-                Backup.decode(
-                    text = text.toString(Charsets.UTF_8),
-                    currentSchemaVersion = backupRepository.currentSchemaVersion(),
-                )
+                runCatching {
+                    Backup.decode(
+                        text = text.toString(Charsets.UTF_8),
+                        currentSchemaVersion = backupRepository.currentSchemaVersion(),
+                    )
+                }.getOrNull()
             }
             when (decoded) {
+                null -> _backup.value = BackupJob.Failed(res.getString(R.string.backup_restore_failed))
                 is Backup.Decoded.Failed -> _backup.value = BackupJob.Failed(describe(decoded.problem))
                 is Backup.Decoded.Ok -> {
                     val report = runCatching { backupRepository.restore(decoded.data) }.getOrNull()
@@ -871,6 +965,7 @@ class EncloseViewModel(app: Application) : AndroidViewModel(app) {
                         // home, basemap and the rest sit on disk while the screen
                         // goes on showing what was there before.
                         reloadSettings()
+                        if (report.walkInProgressRestored) lookForUnfinishedWalk()
                         BackupJob.Done(
                             headline = restoreHeadline(report),
                             detail = listOfNotNull(
@@ -975,10 +1070,8 @@ class EncloseViewModel(app: Application) : AndroidViewModel(app) {
     fun renameTerritory(id: String, newName: String) {
         val name = newName.trim()
         if (name.isEmpty()) return
-        val territory = territories.value.firstOrNull { it.id == id } ?: return
         viewModelScope.launch {
-            // Name changed → re-sync it.
-            repository.claim(territory.copy(name = name, syncStatus = SyncStatus.PENDING))
+            repository.rename(id, name)
             SyncScheduler.requestSync(getApplication())
         }
     }
@@ -997,20 +1090,16 @@ class EncloseViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Save edited free-form notes for a territory and re-sync it. */
     fun updateNotes(id: String, notes: String) {
-        val territory = territories.value.firstOrNull { it.id == id } ?: return
-        if (territory.notes == notes) return
         viewModelScope.launch {
-            repository.claim(territory.copy(notes = notes, syncStatus = SyncStatus.PENDING))
+            repository.setNotes(id, notes)
             SyncScheduler.requestSync(getApplication())
         }
     }
 
     /** Change a territory's fill/outline color and re-sync it. */
     fun recolorTerritory(id: String, colorHex: String) {
-        val territory = territories.value.firstOrNull { it.id == id } ?: return
-        if (territory.colorHex == colorHex) return
         viewModelScope.launch {
-            repository.claim(territory.copy(colorHex = colorHex, syncStatus = SyncStatus.PENDING))
+            repository.setColor(id, colorHex)
             SyncScheduler.requestSync(getApplication())
         }
     }
@@ -1030,6 +1119,9 @@ class EncloseViewModel(app: Application) : AndroidViewModel(app) {
         readNBytes(maxBytes).toString(Charsets.UTF_8)
 
     private companion object {
+        /** The service reads the walk back in well under a second. */
+        const val RESUME_TIMEOUT_MS = 5_000L
+
         /** An overshoot shorter than this is GPS wander at the finish, not worth a sentence. */
         const val MIN_REPORTED_OVERSHOOT_M = 20.0
 

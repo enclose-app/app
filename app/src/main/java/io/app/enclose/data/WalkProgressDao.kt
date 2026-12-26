@@ -43,14 +43,19 @@ abstract class WalkProgressDao {
     abstract suspend fun deleteSteps()
 
     /**
-     * Open a new session, discarding anything left behind. A leftover session
-     * means the last walk's process died without cleaning up, so starting a new
-     * walk is the natural moment to clear it.
+     * Open a new session in place of anything left behind, which
+     * [WalkProgressRepository.begin] has stored elsewhere by now.
      */
     @Transaction
     open suspend fun begin(session: WalkProgressEntity) {
         clear()
         upsertSession(session)
+    }
+
+    /** Forget the walk that started at [startedAtEpochMs], unless another has taken its place. */
+    @Transaction
+    open suspend fun clear(startedAtEpochMs: Long) {
+        if (session()?.startedAtEpochMs == startedAtEpochMs) clear()
     }
 
     @Transaction

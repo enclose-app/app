@@ -87,6 +87,14 @@ enum class MotionEvidence {
 
     /** Confidently cycling: earns [StretchJudge.CONFIRMED_CYCLING_MAX_MPS]. */
     CYCLING,
+
+    /**
+     * Not the classifier's: nobody was recording on the way to this point, and
+     * the walker resumed the walk by hand. It could have been hours, and any
+     * distance is walking pace over enough of them, so slowness vouches for
+     * nothing here — only steps do.
+     */
+    NOT_RECORDED,
     ;
 
     companion object {

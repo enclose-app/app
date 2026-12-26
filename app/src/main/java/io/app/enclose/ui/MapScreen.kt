@@ -117,6 +117,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.app.enclose.data.SnapDisplay
@@ -201,6 +202,7 @@ fun MapScreen(
     val askingWatch by viewModel.askingWatch.collectAsStateWithLifecycle()
     val activityType by viewModel.activityType.collectAsStateWithLifecycle()
     val pendingClaim by viewModel.pendingClaim.collectAsStateWithLifecycle()
+    val unfinishedWalk by viewModel.unfinishedWalk.collectAsStateWithLifecycle()
     val showHowItWorks by viewModel.showHowItWorks.collectAsStateWithLifecycle()
     val unclaimedWalk by viewModel.unclaimedWalk.collectAsStateWithLifecycle()
     val recordingFailure by viewModel.recordingFailure.collectAsStateWithLifecycle()
@@ -831,6 +833,27 @@ fun MapScreen(
         )
     }
 
+    // Waits for location, so Resume is never a button that can't record, and for
+    // whatever else is already asking something.
+    unfinishedWalk?.takeIf { location.canRecord && pendingClaim == null && !showHowItWorks }?.let { unfinished ->
+        val saved = stringResource(
+            unfinished.activityType.pick(
+                R.string.unclaimed_saved_walk,
+                R.string.unclaimed_saved_run,
+                R.string.unclaimed_saved_ride,
+            ),
+        )
+        UnfinishedWalkDialog(
+            walk = unfinished,
+            onResume = {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                viewModel.resumeUnfinishedWalk()
+            },
+            onSave = { scope.launch { if (viewModel.saveUnfinishedWalk()) snackbarHost.showSnackbar(saved) } },
+            onDismiss = viewModel::dismissUnfinishedWalk,
+        )
+    }
+
     // A walk kept without a claim. One that never closed a loop, or was saved
     // by choice, only needs to say where it went; a loop that closed and still
     // can't be claimed is owed the numbers that decided it.
@@ -1205,7 +1228,7 @@ private fun SelectedClaimCard(
 
 
 @Composable
-private fun ControlPanel(
+internal fun ControlPanel(
     walk: TrackingManager.WalkState,
     testMode: Boolean,
     /**
@@ -1310,9 +1333,15 @@ private fun ControlPanel(
                 )
             }
 
+            // What there is to read scrolls when it doesn't fit; the buttons under
+            // it never do. In large text on a small phone the figures filled the
+            // screen, and End walk was squeezed out of it altogether.
+            val scrolling = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
             when (summary.status) {
                 PanelStatus.TRACKING, PanelStatus.DOUBTFUL, PanelStatus.READY -> {
-                    LiveStats(walk, injected = injectedWalk)
+                    Column(scrolling, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        LiveStats(walk, injected = injectedWalk)
+                    }
                     if (askingWatch) {
                         AskingWatch()
                     } else {
@@ -1326,17 +1355,21 @@ private fun ControlPanel(
 
                 // Location is the whole point of the app, so an explicit, actionable
                 // recovery path replaces the old one-line red warning.
-                PanelStatus.NO_LOCATION -> LocationBlock(
-                    location = location,
-                    action = summary.action,
-                    onRequestPermission = onRequestPermission,
-                    onOpenAppSettings = onOpenAppSettings,
-                    onOpenLocationSettings = onOpenLocationSettings,
-                )
+                PanelStatus.NO_LOCATION -> Column(scrolling, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    LocationBlock(
+                        location = location,
+                        action = summary.action,
+                        onRequestPermission = onRequestPermission,
+                        onOpenAppSettings = onOpenAppSettings,
+                        onOpenLocationSettings = onOpenLocationSettings,
+                    )
+                }
 
                 PanelStatus.IDLE -> {
-                    IdleBlock(onHowItWorks = onHowItWorks)
-                    ActivitySelector(selected = activityType, onSelect = onSelectActivity)
+                    Column(scrolling, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        IdleBlock(onHowItWorks = onHowItWorks)
+                        ActivitySelector(selected = activityType, onSelect = onSelectActivity)
+                    }
                     Button(
                         onClick = onStart,
                         modifier = Modifier.fillMaxWidth().height(54.dp),
@@ -2475,8 +2508,14 @@ private fun GpsAccuracyIndicator(accuracyMeters: Float?) {
 
 // --- Claim dialog ------------------------------------------------------------
 
+/**
+ * Names the loop just closed and claims it.
+ *
+ * A tap beside the dialog does nothing, and Back asks first, as Discard does: the
+ * loop is offered once, and either used to throw it away without a word.
+ */
 @Composable
-private fun ClaimDialog(
+internal fun ClaimDialog(
     pending: TrackingManager.PendingClaim,
     onClaim: (String, String) -> Unit,
     onDiscard: () -> Unit,
@@ -2488,8 +2527,24 @@ private fun ClaimDialog(
     var colorHex by rememberSaveable(pending.id) { mutableStateOf(CLAIM_PALETTE.first()) }
     val accent = hexColor(colorHex)
     val shape = MaterialTheme.shapes.extraLarge
+    var confirmingDiscard by rememberSaveable(pending.id) { mutableStateOf(false) }
 
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDiscard) {
+    if (confirmingDiscard) {
+        ConfirmDialog(
+            title = stringResource(R.string.claim_discard_title),
+            message = stringResource(R.string.claim_discard_body),
+            confirmLabel = stringResource(R.string.claim_discard),
+            destructive = true,
+            onConfirm = onDiscard,
+            onDismiss = { confirmingDiscard = false },
+        )
+        return
+    }
+
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = { confirmingDiscard = true },
+        properties = DialogProperties(dismissOnClickOutside = false),
+    ) {
         Surface(
             modifier = Modifier
                 .border(BorderStroke(2.5.dp, rememberFlowingGradient()), shape)
@@ -2644,7 +2699,7 @@ private fun ClaimDialog(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    TextButton(onClick = onDiscard, modifier = Modifier.weight(1f)) {
+                    TextButton(onClick = { confirmingDiscard = true }, modifier = Modifier.weight(1f)) {
                         Text(stringResource(R.string.claim_discard))
                     }
                     Button(
@@ -2740,7 +2795,7 @@ private data class StopChoice(val earlier: TrackingManager.EarlierLoop?)
  * one destructive choice, which asks again.
  */
 @Composable
-private fun StopDialog(
+internal fun StopDialog(
     walk: TrackingManager.WalkState,
     earlier: TrackingManager.EarlierLoop?,
     onClaimEarlier: () -> Unit,
@@ -2817,6 +2872,71 @@ private fun StopDialog(
                             type.pick(R.string.panel_discard_walk, R.string.panel_discard_run, R.string.panel_discard_ride),
                         ),
                     )
+                }
+            }
+        },
+    )
+}
+
+/** Offers to carry on a walk whose recording stopped before it was ended. Nothing here loses it. */
+@Composable
+internal fun UnfinishedWalkDialog(
+    walk: UnfinishedWalk,
+    onResume: () -> Unit,
+    onSave: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val res = LocalResources.current
+    val type = walk.activityType
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = MaterialTheme.shapes.extraLarge,
+        title = {
+            Text(
+                stringResource(
+                    type.pick(
+                        R.string.unfinished_title_walk,
+                        R.string.unfinished_title_run,
+                        R.string.unfinished_title_ride,
+                    ),
+                ),
+            )
+        },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    stringResource(
+                        R.string.unfinished_body,
+                        res.formatDistance(walk.distanceMeters),
+                        res.formatRelativeDay(walk.lastRecordedAtEpochMs),
+                    ),
+                )
+                // Said before, not discovered at Stop: see MotionEvidence.NOT_RECORDED.
+                Text(stringResource(R.string.unfinished_gap, percentOf(LoopVerdict.MAX_BRIDGED_SHARE)))
+            }
+        },
+        confirmButton = {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Button(onClick = onResume, modifier = Modifier.fillMaxWidth(), shape = PillShape) {
+                    ButtonContent(
+                        Icons.Filled.PlayArrow,
+                        stringResource(
+                            type.pick(
+                                R.string.unfinished_resume_walk,
+                                R.string.unfinished_resume_run,
+                                R.string.unfinished_resume_ride,
+                            ),
+                        ),
+                    )
+                }
+                OutlinedButton(onClick = onSave, modifier = Modifier.fillMaxWidth(), shape = PillShape) {
+                    Text(stringResource(R.string.stop_save))
+                }
+                TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.unfinished_later))
                 }
             }
         },
