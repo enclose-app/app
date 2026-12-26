@@ -5,6 +5,9 @@ import org.locationtech.jts.geom.Geometry
 import org.locationtech.jts.geom.GeometryFactory
 import org.locationtech.jts.geom.LinearRing
 import org.locationtech.jts.geom.Polygon
+import org.locationtech.jts.geom.util.GeometryFixer
+import org.locationtech.jts.operation.overlayng.OverlayNG
+import org.locationtech.jts.operation.overlayng.OverlayNGRobust
 import org.locationtech.jts.operation.union.UnaryUnionOp
 import kotlin.math.cos
 
@@ -20,6 +23,24 @@ import kotlin.math.cos
 data class AreaCoverage(val coveredSqMeters: Double, val areaSqMeters: Double) {
     /** [coveredSqMeters] as a share of [areaSqMeters], 0..100. */
     val percent: Double get() = (coveredSqMeters / areaSqMeters * 100.0).coerceIn(0.0, 100.0)
+}
+
+/** Claims made ready by [GeoClip.claims] to be measured against any number of cities. */
+class ClaimShapes internal constructor(internal val geometries: List<Geometry?>)
+
+/** What a set of claims takes of one area, from [GeoClip.within]. */
+class GroundWithin internal constructor(
+    /** The claims that cover ground inside the area, as indices into the shapes measured. */
+    val reaching: List<Int>,
+    val coverage: AreaCoverage,
+    private val left: () -> List<GeoPolygon>,
+) {
+    /**
+     * The part of the area no claim covers — the ground still to walk. Empty
+     * when it can't be computed, so a failure never paints a city as unclaimed
+     * that isn't. Worked out when asked: only the map needs it.
+     */
+    fun missing(): List<GeoPolygon> = left()
 }
 
 object GeoClip {
@@ -69,58 +90,77 @@ object GeoClip {
     }
 
     /**
-     * How much of [area] the [shapes] cover between them, shared ground counted
-     * once, together with [area]'s own size — both in square metres and both
-     * measured in one projection around [area]'s mean latitude, so their ratio
-     * is a true share. Null when [area] can't be built or measures nothing.
-     *
-     * Ground a claim covers outside [area] doesn't count: a loop that strays
-     * over a city line takes only its in-city part from that city.
-     *
-     * Null, too, when the overlap can't be measured. Unlike [sharedSqMeters],
-     * no figure here is a safe stand-in: zero would show real claims as 0% of
-     * the city with all of it "left to claim". Null sends the caller back to
-     * its estimate, which says it is one.
+     * [shapes] made ready for [within]. Repairing a long GPS ring is the slow
+     * part of measuring it, so it is done once here however many cities the
+     * claims are then measured against.
      */
-    fun coverageOf(area: List<GeoPolygon>, shapes: List<List<GeoPolygon>>): AreaCoverage? =
-        coverageOf(area, shapes) { claims, boundary -> claims.intersection(boundary).area }
+    fun claims(shapes: List<List<GeoPolygon>>): ClaimShapes = ClaimShapes(shapes.map(::enclosed))
 
     /**
-     * [coverageOf] with the overlap step passed in. Only tests use this, to
-     * make the step fail: JTS rarely fails on real input, and a fallback that
-     * never runs in a test can quietly stop working.
+     * What [claims] take of [area]: which of them reach inside it, how much of
+     * it they cover between them, shared ground counted once, and what is left.
+     *
+     * By geometry alone, so it holds whatever a claim is called: a loop round
+     * three towns is filed under one of them (see
+     * [io.app.enclose.data.CityTagger]) and covers all three. Ground a claim
+     * covers outside [area] doesn't count: a loop that strays over a city line
+     * takes only its in-city part from that city.
+     *
+     * Null when [area] can't be built or measures nothing — and when the overlap
+     * can't be measured. Unlike [sharedSqMeters], no figure here is a safe
+     * stand-in: zero would show real claims as 0% of the city with all of it
+     * "left to claim". Null sends the caller back to its estimate, which says it
+     * is one.
      */
-    internal fun coverageOf(
+    fun within(area: List<GeoPolygon>, claims: ClaimShapes): GroundWithin? =
+        within(area, claims) { claim, boundary -> overlay(claim, boundary, OverlayNG.INTERSECTION) }
+
+    /**
+     * [within] with the overlap step passed in. Only tests use this, to make the
+     * step fail: JTS rarely fails on real input, and a fallback that never runs
+     * in a test can quietly stop working.
+     */
+    internal fun within(
         area: List<GeoPolygon>,
-        shapes: List<List<GeoPolygon>>,
-        overlapSqMeters: (claims: Geometry, boundary: Geometry) -> Double,
-    ): AreaCoverage? {
+        claims: ClaimShapes,
+        clip: (claim: Geometry, boundary: Geometry) -> Geometry,
+    ): GroundWithin? {
         val lat0 = meanLat(area) ?: return null
-        val boundary = toJts(area, lat0) ?: return null
-        val total = boundary.area
+        val boundary = enclosed(area) ?: return null
+        // The shared frame is stretched east-west; see [enclosed].
+        val scale = cos(Math.toRadians(lat0))
+        val total = boundary.area * scale
         if (!total.isFinite() || total <= 0.0) return null
-        val claims = shapes.mapNotNull { toJts(it, lat0) }
-        val covered = runCatching {
-            if (claims.isEmpty()) 0.0 else overlapSqMeters(UnaryUnionOp.union(claims), boundary)
-        }.getOrNull()?.takeIf { it.isFinite() } ?: return null
-        return AreaCoverage(coveredSqMeters = covered.coerceIn(0.0, total), areaSqMeters = total)
+        return runCatching {
+            // Most claims are nowhere near most cities: the boxes say so first.
+            val inside = claims.geometries.withIndex()
+                .filter { (_, claim) -> claim != null && claim.envelopeInternal.intersects(boundary.envelopeInternal) }
+                .map { (i, claim) -> IndexedValue(i, clip(claim!!, boundary)) }
+                // Less than this is an edge shared with the city, not ground in it.
+                // Worded so an area that isn't a number stays, and is caught below.
+                .filterNot { it.value.area * scale < MIN_REACH_SQ_M }
+            val covered = if (inside.isEmpty()) 0.0 else OverlayNGRobust.union(inside.map { it.value }).area * scale
+            if (!covered.isFinite()) return null
+            val reaching = inside.map { it.index }
+            GroundWithin(reaching, AreaCoverage(covered.coerceIn(0.0, total), total)) {
+                missing(boundary, reaching.mapNotNull { claims.geometries[it] })
+            }
+        }.getOrNull()
     }
 
-    /**
-     * The part of [area] none of [shapes] covers, as a multipolygon in WGS84 —
-     * the ground still to walk. All of [area] when there are no shapes, and
-     * empty when it can't be computed, so a failure never paints a city as
-     * unclaimed that isn't.
-     */
-    fun uncovered(area: List<GeoPolygon>, shapes: List<List<GeoPolygon>>): List<GeoPolygon> {
-        val lat0 = meanLat(area) ?: return emptyList()
-        val boundary = toJts(area, lat0) ?: return emptyList()
-        val claims = shapes.mapNotNull { toJts(it, lat0) }
-        return runCatching {
-            val rest = if (claims.isEmpty()) boundary else boundary.difference(UnaryUnionOp.union(claims))
-            fromJts(rest, lat0)
-        }.getOrDefault(emptyList())
-    }
+    private fun missing(boundary: Geometry, claims: List<Geometry>): List<GeoPolygon> = runCatching {
+        val left = if (claims.isEmpty()) {
+            boundary
+        } else {
+            overlay(boundary, OverlayNGRobust.union(claims), OverlayNG.DIFFERENCE)
+        }
+        fromJts(left, SHARED_FRAME_LAT)
+    }.getOrDefault(emptyList())
+
+    /** JTS's overlay that retries with snapping instead of throwing on awkward input. */
+    private fun overlay(a: Geometry, b: Geometry, op: Int): Geometry = OverlayNGRobust.overlay(a, b, op)
+
+    private const val MIN_REACH_SQ_M = 1.0
 
     private fun meanLat(polygons: List<GeoPolygon>): Double? {
         val points = polygons.flatten().flatten()
@@ -165,10 +205,37 @@ object GeoClip {
     }
 
     private fun toJts(polygons: List<GeoPolygon>, lat0: Double): Geometry? {
-        val jts = polygons.mapNotNull { polygonToJts(it, lat0) }
-        if (jts.isEmpty()) return null
-        val geom = if (jts.size == 1) jts[0] else factory.createMultiPolygon(jts.toTypedArray())
+        val geom = assemble(polygons, lat0) ?: return null
         // buffer(0) repairs orientation / minor self-intersections from GPS noise.
         return runCatching { geom.buffer(0.0) }.getOrDefault(geom)
+    }
+
+    /**
+     * All the ground [polygons] enclose — what coverage is measured with.
+     *
+     * Not [toJts]: where a loop crosses itself, `buffer(0)` keeps only the side
+     * wound the main way round and drops the rest, so half of a figure-of-eight
+     * was painted as unclaimed under the claim that encloses it.
+     * [sharedSqMeters] keeps [toJts]: it is taken off the claims' stored areas,
+     * which don't count such lobes in full either.
+     *
+     * Projected around the equator rather than the shape's own latitude, so one
+     * repaired claim can be set against any city. What lies inside what is the
+     * same in either frame; only areas differ, by the cosine of the latitude.
+     */
+    private fun enclosed(polygons: List<GeoPolygon>): Geometry? {
+        val geometry = assemble(polygons, SHARED_FRAME_LAT) ?: return null
+        return runCatching { GeometryFixer.fix(geometry) }.getOrElse {
+            runCatching { geometry.buffer(0.0) }.getOrDefault(geometry)
+        }
+    }
+
+    private const val SHARED_FRAME_LAT = 0.0
+
+    /** [polygons] as JTS geometry, projected but not repaired. */
+    private fun assemble(polygons: List<GeoPolygon>, lat0: Double): Geometry? {
+        val jts = polygons.mapNotNull { polygonToJts(it, lat0) }
+        if (jts.isEmpty()) return null
+        return if (jts.size == 1) jts[0] else factory.createMultiPolygon(jts.toTypedArray())
     }
 }

@@ -656,8 +656,13 @@ only ever *adds* to it from the live lookup.
 
 The profile screen's headline percentage is **per city** (`Coverage.byCity`,
 pure and unit-tested in `CoverageTest`): claimed ground *inside the city's real
-outline* — union of claims ∩ outline, via `GeoClip.coverageOf` — over the
-outline's area. Outlines come from OpenStreetMap Nominatim (`CityBoundaries`:
+outline* — union of claims ∩ outline, via `GeoClip.within` — over the
+outline's area. **Which claims count is decided by geometry, never by
+`Territory.city`**: a claim is filed under one name, its centre's, however many
+towns it covers, so counting only the filed ones showed ground as unclaimed under
+a claim filed next door. `Coverage.claimsIn` is the filed claims plus every other
+one that reaches inside the outline; the name still decides which rows exist, what
+the outline is looked up by, and the rows' order. Outlines come from OpenStreetMap Nominatim (`CityBoundaries`:
 structured search by city + country, picking the result that contains the
 claims — `CityBoundary.pickFromSearch`, pure, tested in `CityBoundaryTest` —
 else a `reverse` at zoom 10 at `CityBoundary.lookupPoint` — the claims' centre
@@ -678,18 +683,20 @@ callers, and backs off after failures (`RetryBackoff`; 429 pauses everything;
 a regained connection forgives the rest). Outlines carry their OpenStreetMap
 place id, and `Coverage.byCity` merges names that are one place (the geocoder
 names places in the phone's language at the time) into one row whose
-`CityCoverage.names` the city map gathers claims by. Never a walk is sent. Until an outline is
+`CityCoverage.names` the city map looks its outline up by. Never a walk is sent. Until an outline is
 known, a city falls back to the old measure — claimed ground over the bounding
 box of its claims — and `CityCoverage.basis` (`CLAIMS_BOX`) marks it an
 estimate; `headlinePercent` is null for it, so the profile headline shows "—"
-rather than an estimate's 100%. `GeoClip.coverageOf` answers null, never 0,
-when it can't measure.
+rather than an estimate's 100%. `GeoClip.within` answers null, never 0,
+when it can't measure. It repairs claims with `GeometryFixer`, not the
+`buffer(0)` that `sharedSqMeters` uses, which drops a lobe of a loop that crosses
+itself; `GeoClip.claims` does that once for all cities, as it is the slow part.
 Measuring across all claims at once collapses towards zero the moment someone
 walks in a second city, which is why it is per city either way.
 
 Tapping a city in the coverage sheet opens `Screen.CityMap` (`CityMapScreen`):
 the outline dashed, claims in their colours, and the unclaimed remainder
-(`GeoClip.uncovered`) filled — "what am I missing". Back returns to the profile.
+(`GroundWithin.missing`) filled — "what am I missing". Back returns to the profile.
 
 ### Remembered preferences
 

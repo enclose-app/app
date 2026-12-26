@@ -1083,7 +1083,8 @@ private fun CityCoverageRow(city: CityCoverage, outlinesOn: Boolean, onClick: ((
                 R.plurals.coverage_city_detail,
                 city.territoryCount,
                 city.territoryCount,
-                res.formatArea(city.claimedAreaSqMeters),
+                // Inside the city, so it is the ground the percentage counts.
+                res.formatArea(city.claimedInsideSqMeters),
             ),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

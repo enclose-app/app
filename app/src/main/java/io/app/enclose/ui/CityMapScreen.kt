@@ -57,6 +57,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.app.enclose.EncloseApp
 import io.app.enclose.R
 import io.app.enclose.data.CityCoverage
+import io.app.enclose.data.CityOutline
 import io.app.enclose.data.Coverage
 import io.app.enclose.data.CoverageBasis
 import io.app.enclose.data.SnapDisplay
@@ -109,12 +110,12 @@ fun CityMapScreen(
     // Bumped by Refresh: fetch this city's outline afresh, past the cache.
     var refreshes by remember { mutableIntStateOf(0) }
 
-    // Keyed on this city's claims, compared by value — not on every claim: a
-    // walk claimed in another city re-emits the whole list, and redoing this
-    // city's JTS difference for it would be work with nothing to show.
-    val claims = remember(territories, names) { territories.filter { it.city.trim() in names } }
-    val data by produceState<CityMapData?>(initialValue = null, city, claims, refreshes) {
-        val country = Coverage.countryOf(claims)
+    val filed = remember(territories, names) { territories.filter { it.city.trim() in names } }
+    // The lookup is keyed on the claims filed under this city, compared by value:
+    // they are what it asks with, and a walk claimed in another city must not
+    // send another request.
+    val lookup by produceState<OutlineLookup?>(initialValue = null, city, filed, refreshes) {
+        val country = Coverage.countryOf(filed)
         val refresh = refreshes > 0
         // What's on the phone first, at once: the claims, and the stored
         // outline if there is one. A lookup — up to two network timeouts —
@@ -124,22 +125,30 @@ fun CityMapScreen(
         value = if (refresh) {
             null
         } else {
-            withContext(Dispatchers.Default) {
-                CityMapData.of(city, claims, stored?.polygons, lookingUp = outlinesOn && claims.isNotEmpty())
-            }
+            OutlineLookup(stored, lookingUp = outlinesOn && filed.isNotEmpty() && stored == null)
         }
         // No claims (all deleted, or a screen restored after they were):
         // nothing to tell same-named places apart by, so no lookup at all
         // rather than one that takes the first Springfield it finds.
-        if (claims.isEmpty()) return@produceState
+        if (filed.isEmpty()) return@produceState
         val outline = app.cityBoundaries.boundary(
             city = city,
             country = country,
-            claimPoints = Coverage.samplePoints(claims),
+            claimPoints = Coverage.samplePoints(filed),
             force = refresh,
         )
-        if (outline != stored || value?.lookingUp == true || refresh) {
-            value = withContext(Dispatchers.Default) { CityMapData.of(city, claims, outline?.polygons) }
+        value = OutlineLookup(outline, lookingUp = false)
+    }
+    // Measured against every claim, not only the filed ones: a loop filed under
+    // the next town can cover ground in this one (see Coverage.claimsIn).
+    val data by produceState<CityMapData?>(initialValue = null, city, filed, territories, lookup) {
+        val found = lookup
+        value = if (found == null) {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                CityMapData.of(city, filed, territories, found.outline?.polygons, found.lookingUp)
+            }
         }
     }
 
@@ -240,6 +249,9 @@ fun CityMapScreen(
         }
     }
 }
+
+/** What is known of the city's outline so far; [lookingUp] while an answer is still on its way. */
+private data class OutlineLookup(val outline: CityOutline?, val lookingUp: Boolean)
 
 @Composable
 private fun LegendChip(colors: List<Color>, label: String) {

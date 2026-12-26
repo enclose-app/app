@@ -151,6 +151,46 @@ class CoverageTest {
     }
 
     @Test
+    fun `a claim filed under the next town counts for the ground it covers here`() {
+        // The city's western half is claimed under its own name, the eastern half
+        // by a bigger loop whose centre, and so whose name, is Piraeus.
+        val city = squareOutline(ATHENS, sizeDeg = 0.004)
+        val own = square("Athens", ATHENS.offset(-0.001, -0.004), sizeDeg = 0.006)
+        val neighbour = square("Piraeus", ATHENS.offset(-0.01, 0.002), sizeDeg = 0.02)
+
+        val coverage = Coverage.byCity(listOf(own, neighbour), mapOf("Athens" to city))
+
+        val athens = coverage.first { it.city == "Athens" }
+        assertEquals(100.0, athens.percent, 0.01)
+        assertEquals(2, athens.territoryCount)
+        // Still filed where it was: Piraeus keeps its row and its claim.
+        assertEquals(1, coverage.first { it.city == "Piraeus" }.territoryCount)
+    }
+
+    @Test
+    fun `a claim not placed yet counts for the city it is in`() {
+        val city = squareOutline(ATHENS, sizeDeg = 0.004)
+        val placed = square("Athens", ATHENS, sizeDeg = 0.002)
+        val unplaced = square("", ATHENS.offset(0.002, 0.002), sizeDeg = 0.002)
+
+        val coverage = Coverage.byCity(listOf(placed, unplaced), mapOf("Athens" to city))
+
+        assertEquals(50.0, coverage.first { it.city == "Athens" }.percent, 0.01)
+        assertEquals(1, coverage.first { it.isUnknown }.territoryCount)
+    }
+
+    @Test
+    fun `a claim filed under a city stays in it even outside the outline`() {
+        val city = squareOutline(ATHENS, sizeDeg = 0.004)
+        val outside = square("Athens", ATHENS.offset(0.02, 0.02), sizeDeg = 0.004)
+
+        val athens = Coverage.byCity(listOf(outside), mapOf("Athens" to city)).single()
+
+        assertEquals(1, athens.territoryCount)
+        assertEquals(0.0, athens.percent, 0.0)
+    }
+
+    @Test
     fun `a city without an outline keeps the box estimate and says so`() {
         val coverage = Coverage.byCity(
             listOf(square("Athens", ATHENS, 0.004), square("Berlin", BERLIN, 0.004)),
@@ -228,7 +268,8 @@ class CoverageTest {
         val city = squareOutline(ATHENS, sizeDeg = 0.004)
         val claim = square("Athens", ATHENS, sizeDeg = 0.002)
 
-        val left = io.app.enclose.geo.GeoClip.uncovered(city, Coverage.shapesOf(listOf(claim)))
+        val shapes = io.app.enclose.geo.GeoClip.claims(Coverage.shapesOf(listOf(claim)))
+        val left = io.app.enclose.geo.GeoClip.within(city, shapes)!!.missing()
 
         val cityArea = io.app.enclose.geo.Geo.areaOfPolygons(city)
         assertEquals(cityArea * 0.75, io.app.enclose.geo.Geo.areaOfPolygons(left), cityArea * 0.01)

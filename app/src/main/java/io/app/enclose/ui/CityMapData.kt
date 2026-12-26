@@ -13,6 +13,7 @@ import io.app.enclose.geo.GeoPolygon
  */
 internal class CityMapData(
     val coverage: CityCoverage?,
+    /** The claims drawn: every one that counts towards the city (see [Coverage.claimsIn]). */
     val claims: List<Territory>,
     /** The city less every claim in it: the ground still to walk. */
     val missing: List<GeoPolygon>,
@@ -24,14 +25,25 @@ internal class CityMapData(
     val lookingUp: Boolean = false,
 ) {
     companion object {
-        /** The map of [claims] filed as [city], against [outline] when there is one. */
-        fun of(city: String, claims: List<Territory>, outline: List<GeoPolygon>?, lookingUp: Boolean = false): CityMapData {
-            // Grouped as one city whatever names the claims carry: the screen
-            // has already chosen them as this city's (see Coverage.byCity).
+        /**
+         * The map of [city], against [outline] when there is one. [filed] are the
+         * claims under the city's name; [all] is every claim there is, since one
+         * filed under the next town can cover ground in this one.
+         */
+        fun of(
+            city: String,
+            filed: List<Territory>,
+            all: List<Territory>,
+            outline: List<GeoPolygon>?,
+            lookingUp: Boolean = false,
+        ): CityMapData {
+            val within = outline?.let { GeoClip.within(it, GeoClip.claims(Coverage.shapesOf(all))) }
+            val claims = Coverage.claimsIn(filed, all, within)
+            // Grouped as one city whatever names the claims carry: they have
+            // already been chosen as this city's.
             val asOne = claims.map { it.copy(city = city) }
             val coverage = Coverage.byCity(asOne, outline?.let { mapOf(city to it) } ?: emptyMap()).firstOrNull()
-            val missing = outline?.let { GeoClip.uncovered(it, Coverage.shapesOf(claims)) } ?: emptyList()
-            return CityMapData(coverage, claims, missing, lookingUp = lookingUp && outline == null)
+            return CityMapData(coverage, claims, within?.missing().orEmpty(), lookingUp = lookingUp && outline == null)
         }
     }
 }
