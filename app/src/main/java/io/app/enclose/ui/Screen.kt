@@ -36,8 +36,8 @@ val ScreenSaver: Saver<Screen, Any> = listSaver(
         when (saved.firstOrNull()) {
             KEY_PROFILE -> Screen.Profile
             KEY_TERRITORY -> saved.getOrNull(1)?.let { Screen.TerritoryDetail(it) } ?: Screen.Map
-            KEY_CITY_MAP -> (saved.getOrNull(1) as? String)?.let { city ->
-                val names = (saved.getOrNull(2) as? String)?.split(NAME_SEPARATOR)?.filter { it.isNotEmpty() }
+            KEY_CITY_MAP -> saved.getOrNull(1)?.let { city ->
+                val names = saved.getOrNull(2)?.split(NAME_SEPARATOR)?.filter { it.isNotEmpty() }
                 Screen.CityMap(city, names?.ifEmpty { null } ?: listOf(city))
             } ?: Screen.Profile
             else -> Screen.Map
