@@ -1,8 +1,8 @@
 {
-  "branch": { "covered": 1687, "total": 5182 },
-  "class": { "covered": 147, "total": 422 },
-  "complexity": { "covered": 1423, "total": 4960 },
-  "instruction": { "covered": 22116, "total": 96346 },
-  "line": { "covered": 2794, "total": 11424 },
-  "method": { "covered": 733, "total": 2427 }
+  "branch": { "covered": 2947, "total": 5387 },
+  "class": { "covered": 341, "total": 441 },
+  "complexity": { "covered": 2891, "total": 5156 },
+  "instruction": { "covered": 64002, "total": 99506 },
+  "line": { "covered": 8202, "total": 11738 },
+  "method": { "covered": 1739, "total": 2518 }
 }
