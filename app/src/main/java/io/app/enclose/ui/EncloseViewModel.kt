@@ -38,12 +38,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import java.io.InputStream
@@ -62,6 +64,7 @@ class EncloseViewModel(app: Application) : AndroidViewModel(app) {
     private val snapTagger = (app as EncloseApp).snapTagger
     private val offlineTileSync = (app as EncloseApp).offlineTileSync
     private val backupRepository = (app as EncloseApp).backupRepository
+    private val walkProgressRepository = (app as EncloseApp).walkProgressRepository
 
     /** Everything remembered between launches. See [UserSettings]. */
     private val settings = (app as EncloseApp).settings
@@ -324,6 +327,69 @@ class EncloseViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissRecordingFailure() {
         _recordingFailure.value = null
+    }
+
+    /**
+     * A walk an earlier run of the app left unfinished, to be resumed or saved.
+     * Android restarts the recorder itself after most kills and the walk is simply
+     * still running; this is for the rest — a reboot, a flat battery, a forced
+     * stop. Until it is answered it stays on disk, and is offered again next time.
+     */
+    private val _unfinishedWalk = MutableStateFlow<UnfinishedWalk?>(null)
+    val unfinishedWalk: StateFlow<UnfinishedWalk?> = _unfinishedWalk.asStateFlow()
+
+    init {
+        viewModelScope.launch { lookForUnfinishedWalk() }
+        // Any walk starting settles it: either it is the unfinished one, or
+        // beginning the new one keeps it (WalkProgressRepository.begin).
+        viewModelScope.launch {
+            TrackingManager.walk.collect { if (it.isTracking) _unfinishedWalk.value = null }
+        }
+    }
+
+    private suspend fun lookForUnfinishedWalk() {
+        // A walk that just ended is still on disk until it is stored elsewhere.
+        if (!TrackingManager.awaitSaved()) return
+        val left = runCatching { walkProgressRepository.load() }.getOrNull()
+        _unfinishedWalk.value = left?.let(UnfinishedWalk::of)?.takeUnless { TrackingManager.walk.value.isTracking }
+    }
+
+    /** Not now: nothing is touched, and it is offered again the next time the app opens. */
+    fun dismissUnfinishedWalk() {
+        _unfinishedWalk.value = null
+    }
+
+    /** Carry the unfinished walk on from here. The service reads it back and records on. */
+    fun resumeUnfinishedWalk() {
+        _unfinishedWalk.value = null
+        if (TrackingManager.walk.value.isTracking) return
+        _recordingFailure.value = null
+        _injectedWalk.value = false
+        LocationService.resume(getApplication())
+        viewModelScope.launch {
+            // Android can refuse the service. The walk is still on disk, so say so
+            // the only useful way: by offering it again.
+            withTimeoutOrNull(RESUME_TIMEOUT_MS) { TrackingManager.walk.first { it.isTracking } }
+                ?: lookForUnfinishedWalk()
+        }
+    }
+
+    /** End the unfinished walk as a record without a claim. False, and still offered, if that failed. */
+    suspend fun saveUnfinishedWalk(): Boolean {
+        val offered = _unfinishedWalk.value
+        _unfinishedWalk.value = null
+        // Picked up by the service in the meantime: it is the walk being recorded.
+        if (TrackingManager.walk.value.isTracking) return false
+        return try {
+            walkProgressRepository.keepUnfinished()
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("EncloseViewModel", "The unfinished walk couldn't be saved", e)
+            _unfinishedWalk.value = offered
+            false
+        }
     }
 
     /** A closed loop awaiting the user's claim decision (drives the modal). */
@@ -899,6 +965,7 @@ class EncloseViewModel(app: Application) : AndroidViewModel(app) {
                         // home, basemap and the rest sit on disk while the screen
                         // goes on showing what was there before.
                         reloadSettings()
+                        if (report.walkInProgressRestored) lookForUnfinishedWalk()
                         BackupJob.Done(
                             headline = restoreHeadline(report),
                             detail = listOfNotNull(
@@ -1052,6 +1119,9 @@ class EncloseViewModel(app: Application) : AndroidViewModel(app) {
         readNBytes(maxBytes).toString(Charsets.UTF_8)
 
     private companion object {
+        /** The service reads the walk back in well under a second. */
+        const val RESUME_TIMEOUT_MS = 5_000L
+
         /** An overshoot shorter than this is GPS wander at the finish, not worth a sentence. */
         const val MIN_REPORTED_OVERSHOOT_M = 20.0
 

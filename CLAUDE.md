@@ -122,6 +122,7 @@ and the wiring between the pure units are covered too:
 | `WalkSavingTest`, `EndedWalkSaverTest` | Stop → database, with the screen closed or the disk full |
 | `LocationServiceTest` | the restart after a kill, and that stopping leaves one record |
 | `FilesInAndOutTest` | backup and GPX through real files |
+| `UnfinishedWalkTest` | the offer to resume a walk the phone died on, and that no answer loses it |
 | `ScreensTest` | screens drawn and pressed; real text sizes need `GraphicsMode.NATIVE` |
 | `DamagedFilesTest`, `TrackingSoakTest`, `OddShapesTest` | thousands of random inputs from fixed seeds, so a failure repeats |
 
@@ -419,11 +420,24 @@ battery on fixes nobody will keep.
 
 The recording is cleared only once what came of the walk is stored
 (`TrackingManager.awaitSaved`), and only if it is still that walk's
-(`WalkProgressStore.clear(startedAt)`). One that nothing resumed — a reboot, a flat
-battery, a forced stop, none of which restart the service — is kept among the walks
-that didn't count (`VoidedWalk.Reason.INTERRUPTED`) when the next walk begins,
-instead of being erased by it. A write that fails is logged and made up for with
-the next fix.
+(`WalkProgressStore.clear(startedAt)`). A write that fails is logged and made up for
+with the next fix.
+
+A reboot, a flat battery or a forced stop doesn't restart the service. **The app
+then offers the walk when it opens** (`EncloseViewModel.unfinishedWalk`,
+`UnfinishedWalkDialog`; after a restore that brought one back, too): Resume
+(`LocationService.resume`), Save without claiming, or Not now, which touches nothing
+and is asked again at the next launch. Any walk starting withdraws the offer, and
+`WalkProgressRepository.begin` keeps the leftover among the walks that didn't count
+(`VoidedWalk.Reason.INTERRUPTED`) instead of erasing it. There is no Discard: a kept
+walk can be deleted from the profile.
+
+**A gap resumed by hand counts only if steps cover it**
+(`MotionEvidence.NOT_RECORDED`, stored on the point after it). It can be hours long,
+and any drive is walking pace over enough of them, so the rule that slow gaps count
+would hand out ground for pressing Resume at the far end of a bus ride. Otherwise it
+is bridged, under the same 20% limit, which the dialog says before Resume is pressed.
+A restart by Android itself stays an ordinary gap.
 
 `restore` recomputes distance, `hasLeftStart`, `canCloseLoop` and every
 stretch's label from the stored points and steps rather than storing them, so

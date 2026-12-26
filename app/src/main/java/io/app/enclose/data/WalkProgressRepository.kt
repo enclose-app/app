@@ -68,19 +68,29 @@ class WalkProgressRepository(
     /**
      * Begin recording. A walk left over from a dead process is kept first, among
      * the walks without a claim: Android usually restarts the recorder and the
-     * walk carries on, but not after a reboot, a flat battery or a forced stop,
-     * and the next Start used to erase it.
+     * walk carries on, but not after a reboot, a flat battery or a forced stop.
+     * The app offers to resume it then; a walk started instead used to erase it.
      */
     override suspend fun begin(startedAtEpochMs: Long, activityTypeName: String) {
-        load()
-            ?.takeIf { it.startedAtEpochMs != startedAtEpochMs && it.points.size >= 2 }
-            ?.let { keptWalks.save(it.asKept()) }
+        load()?.takeIf { it.startedAtEpochMs != startedAtEpochMs }?.let { keep(it) }
         dao.begin(
             WalkProgressEntity(
                 startedAtEpochMs = startedAtEpochMs,
                 activityType = activityTypeName,
             ),
         )
+    }
+
+    /** End the unfinished walk without a claim: kept first, and only then off the disk. */
+    suspend fun keepUnfinished() {
+        val walk = load() ?: return
+        keep(walk)
+        dao.clear(walk.startedAtEpochMs)
+    }
+
+    /** One with a single point went nowhere, and isn't kept. */
+    private suspend fun keep(walk: WalkInProgress) {
+        if (walk.points.size >= 2) keptWalks.save(walk.asKept())
     }
 
     /** Append newly walked points, in order. */

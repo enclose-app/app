@@ -306,6 +306,9 @@ object TrackingManager {
      */
     private var gapPending = false
 
+    /** That gap ends with the walker resuming by hand — see [MotionEvidence.NOT_RECORDED]. */
+    private var notRecordedPending = false
+
     /** Wall clock minus the monotonic one, for fixes that arrive with no epoch time. */
     private var epochBaseMs: Long? = null
 
@@ -352,6 +355,12 @@ object TrackingManager {
         /** What was known about each point; shorter (or empty) for points stored without it. */
         track: List<TrackPoint> = emptyList(),
         steps: List<StepInterval> = emptyList(),
+        /**
+         * The walker asked for it, some time after recording stopped, rather
+         * than Android restarting the recorder at once. The ground in between is
+         * then only counted when steps cover it.
+         */
+        byHand: Boolean = false,
     ): Boolean {
         if (path.isEmpty()) return false
 
@@ -396,6 +405,7 @@ object TrackingManager {
         )
         if (path.size >= 2) state = judged(state)
         gapPending = true
+        notRecordedPending = byHand
         _walk.value = state.copy(readyToClose = false)
         return true
     }
@@ -698,6 +708,7 @@ object TrackingManager {
             // Within a few metres of where the signal went: no ground was
             // crossed unseen, so there is no gap to judge.
             gapPending = false
+            notRecordedPending = false
             return state.copy(
                 current = point,
                 distanceToStartMeters = toStart,
@@ -714,7 +725,9 @@ object TrackingManager {
             List(state.path.size) { i -> state.track.getOrNull(i) ?: TrackPoint(atEpochMs = null) }
         }
         val afterGap = info.afterGap || gapPending
+        val motion = if (notRecordedPending) MotionEvidence.NOT_RECORDED else info.motion
         gapPending = false
+        notRecordedPending = false
         // Counted on foot until judged otherwise: the stretch still being walked
         // hasn't been judged yet, and most never will be anything else.
         val onFoot = state.onFootMeters + segment
@@ -723,7 +736,7 @@ object TrackingManager {
 
         val next = state.copy(
             path = state.path + point,
-            track = track + info.copy(afterGap = afterGap),
+            track = track + info.copy(afterGap = afterGap, motion = motion),
             current = point,
             distanceMeters = state.distanceMeters + segment,
             onFootMeters = onFoot,
@@ -777,7 +790,8 @@ object TrackingManager {
             onFootMeters = onFoot,
             bridgedMeters = runs.sumOf { Geo.distanceMeters(path[it.first], path[it.last]) },
             doubtfulRuns = runs,
-            doubtReason = stretches.lastOrNull()?.reason,
+            // What the walker is doing now, which a hole in the recording isn't.
+            doubtReason = stretches.lastOrNull()?.reason.takeUnless { it == DoubtReason.NOT_RECORDED },
             distanceToStartMeters = toStart,
             hasLeftStart = leftStart,
             canCloseLoop = canClose,
@@ -803,6 +817,7 @@ object TrackingManager {
         trustedAtElapsedMs = null
         trustedAccuracyMeters = null
         gapPending = false
+        notRecordedPending = false
         epochBaseMs = null
         judgedUntil = 0
     }

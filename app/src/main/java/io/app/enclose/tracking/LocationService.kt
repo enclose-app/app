@@ -140,7 +140,8 @@ class LocationService : Service() {
 
         if (!started) {
             started = true
-            scope.launch { beginRecording() }
+            val byHand = intent?.action == ACTION_RESUME
+            scope.launch { beginRecording(byHand) }
         }
         return START_STICKY
     }
@@ -152,10 +153,12 @@ class LocationService : Service() {
      * every fix after such a restart was silently dropped by the manager's
      * `isTracking` guard while the notification still said "recording": GPS
      * draining, nothing being kept, an hour of walking lost with no error.
+     *
+     * @param byHand the walker resumed it ([resume]), rather than the system.
      */
-    private suspend fun beginRecording() {
+    private suspend fun beginRecording(byHand: Boolean) {
         if (!TrackingManager.walk.value.isTracking) {
-            val resumed = restoreInterruptedWalk()
+            val resumed = restoreInterruptedWalk(byHand)
             // Start can be pressed while the last walk is being read back, and
             // that walk needs this service as much as a restored one would.
             if (!resumed && !TrackingManager.walk.value.isTracking) {
@@ -204,7 +207,7 @@ class LocationService : Service() {
     }
 
     /** True if a walk left behind by a dead process was picked back up. */
-    private suspend fun restoreInterruptedWalk(): Boolean {
+    private suspend fun restoreInterruptedWalk(byHand: Boolean): Boolean {
         val saved = runCatching { progressRepository.load() }
             .onFailure { Log.w(TAG, "The unfinished walk couldn't be read", it) }
             .getOrNull() ?: return false
@@ -234,6 +237,7 @@ class LocationService : Service() {
             movingMs = saved.movingMs,
             track = track,
             steps = counted,
+            byHand = byHand,
         )
         if (!restored) {
             progressRepository.clear(saved.startedAtEpochMs)
@@ -346,6 +350,7 @@ class LocationService : Service() {
         private const val CHANNEL_ID = "walk_tracking"
         private const val NOTIFICATION_ID = 1001
         private const val ACTION_STOP = "io.app.enclose.action.STOP"
+        private const val ACTION_RESUME = "io.app.enclose.action.RESUME"
         private const val UPDATE_INTERVAL_MS = 3_000L
         private const val MIN_UPDATE_INTERVAL_MS = 1_000L
 
@@ -384,6 +389,14 @@ class LocationService : Service() {
             ContextCompat.startForegroundService(
                 context,
                 Intent(context, LocationService::class.java),
+            )
+        }
+
+        /** Carry on the unfinished walk on disk, at the walker's word. */
+        fun resume(context: Context) {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, LocationService::class.java).setAction(ACTION_RESUME),
             )
         }
 

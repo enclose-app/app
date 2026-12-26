@@ -202,6 +202,7 @@ fun MapScreen(
     val askingWatch by viewModel.askingWatch.collectAsStateWithLifecycle()
     val activityType by viewModel.activityType.collectAsStateWithLifecycle()
     val pendingClaim by viewModel.pendingClaim.collectAsStateWithLifecycle()
+    val unfinishedWalk by viewModel.unfinishedWalk.collectAsStateWithLifecycle()
     val showHowItWorks by viewModel.showHowItWorks.collectAsStateWithLifecycle()
     val unclaimedWalk by viewModel.unclaimedWalk.collectAsStateWithLifecycle()
     val recordingFailure by viewModel.recordingFailure.collectAsStateWithLifecycle()
@@ -829,6 +830,27 @@ fun MapScreen(
                 viewModel.confirmClaim(name, color)
             },
             onDiscard = viewModel::discardClaim,
+        )
+    }
+
+    // Waits for location, so Resume is never a button that can't record, and for
+    // whatever else is already asking something.
+    unfinishedWalk?.takeIf { location.canRecord && pendingClaim == null && !showHowItWorks }?.let { unfinished ->
+        val saved = stringResource(
+            unfinished.activityType.pick(
+                R.string.unclaimed_saved_walk,
+                R.string.unclaimed_saved_run,
+                R.string.unclaimed_saved_ride,
+            ),
+        )
+        UnfinishedWalkDialog(
+            walk = unfinished,
+            onResume = {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                viewModel.resumeUnfinishedWalk()
+            },
+            onSave = { scope.launch { if (viewModel.saveUnfinishedWalk()) snackbarHost.showSnackbar(saved) } },
+            onDismiss = viewModel::dismissUnfinishedWalk,
         )
     }
 
@@ -2850,6 +2872,71 @@ internal fun StopDialog(
                             type.pick(R.string.panel_discard_walk, R.string.panel_discard_run, R.string.panel_discard_ride),
                         ),
                     )
+                }
+            }
+        },
+    )
+}
+
+/** Offers to carry on a walk whose recording stopped before it was ended. Nothing here loses it. */
+@Composable
+internal fun UnfinishedWalkDialog(
+    walk: UnfinishedWalk,
+    onResume: () -> Unit,
+    onSave: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val res = LocalResources.current
+    val type = walk.activityType
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = MaterialTheme.shapes.extraLarge,
+        title = {
+            Text(
+                stringResource(
+                    type.pick(
+                        R.string.unfinished_title_walk,
+                        R.string.unfinished_title_run,
+                        R.string.unfinished_title_ride,
+                    ),
+                ),
+            )
+        },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    stringResource(
+                        R.string.unfinished_body,
+                        res.formatDistance(walk.distanceMeters),
+                        res.formatRelativeDay(walk.lastRecordedAtEpochMs),
+                    ),
+                )
+                // Said before, not discovered at Stop: see MotionEvidence.NOT_RECORDED.
+                Text(stringResource(R.string.unfinished_gap, percentOf(LoopVerdict.MAX_BRIDGED_SHARE)))
+            }
+        },
+        confirmButton = {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Button(onClick = onResume, modifier = Modifier.fillMaxWidth(), shape = PillShape) {
+                    ButtonContent(
+                        Icons.Filled.PlayArrow,
+                        stringResource(
+                            type.pick(
+                                R.string.unfinished_resume_walk,
+                                R.string.unfinished_resume_run,
+                                R.string.unfinished_resume_ride,
+                            ),
+                        ),
+                    )
+                }
+                OutlinedButton(onClick = onSave, modifier = Modifier.fillMaxWidth(), shape = PillShape) {
+                    Text(stringResource(R.string.stop_save))
+                }
+                TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.unfinished_later))
                 }
             }
         },

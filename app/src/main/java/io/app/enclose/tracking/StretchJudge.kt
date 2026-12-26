@@ -30,6 +30,9 @@ enum class DoubtReason {
 
     /** Faster than anything the walk's activity — declared or detected — explains. */
     TOO_FAST,
+
+    /** Nobody was recording: see [MotionEvidence.NOT_RECORDED]. */
+    NOT_RECORDED,
 }
 
 /**
@@ -144,6 +147,8 @@ object StretchJudge {
      * @param detected a confident run or ride the classifier reported for most of
      *   it, which can raise the ceiling but never lower it.
      * @param gap a signal gap judged whole.
+     * @param notRecorded a gap the walker resumed by hand after, which counts only
+     *   when steps cover it: see [MotionEvidence.NOT_RECORDED].
      * @param stepLengthMeters the longest step [steps] are taken at: a gap's is
      *   held to the walker's stride, see [gapStepLength].
      */
@@ -156,6 +161,7 @@ object StretchJudge {
         gap: Boolean,
         declared: ActivityType,
         stepLengthMeters: Double = MAX_STEP_LENGTH_M,
+        notRecorded: Boolean = false,
     ): Stretch {
         val stepsCover = steps != null && steps * stepLengthMeters >= displacementMeters
         val counted = if (gap && !stepsCover) StretchLabel.UNOBSERVED else StretchLabel.ON_FOOT
@@ -163,6 +169,9 @@ object StretchJudge {
         fun counts() = Stretch(0, 0, counted, gap = gap)
         fun doubtful() = Stretch(0, 0, StretchLabel.DOUBTFUL, reason = doubt, gap = gap)
 
+        if (notRecorded && !stepsCover) {
+            return Stretch(0, 0, StretchLabel.DOUBTFUL, reason = DoubtReason.NOT_RECORDED, gap = gap)
+        }
         // No time to measure a speed over: nothing to judge it by.
         if (durationMs <= 0L) return counts()
         val speed = displacementMeters / (durationMs / 1000.0)
@@ -175,7 +184,7 @@ object StretchJudge {
         val raised = when (detected.takeUnless { vehicle }) {
             MotionEvidence.CYCLING -> CONFIRMED_CYCLING_MAX_MPS
             MotionEvidence.RUNNING -> ActivityType.RUN.maxSpeedMps
-            MotionEvidence.VEHICLE, null -> 0.0
+            MotionEvidence.VEHICLE, MotionEvidence.NOT_RECORDED, null -> 0.0
         }
         val ceiling = maxOf(declared.maxSpeedMps, raised)
         if (speed > ceiling) return doubtful()
@@ -210,9 +219,13 @@ object StretchJudge {
         fun judgeRange(from: Int, to: Int, gap: Boolean, stepLength: Double = MAX_STEP_LENGTH_M): Stretch {
             val a = time(from)
             val b = time(to)
+            val notRecorded = gap && track.getOrNull(to)?.motion == MotionEvidence.NOT_RECORDED
             // No clock at either end (a tap, a GPX point, a point stored before
             // times were kept): no speed to judge by, so it counts.
             if (a == null || b == null) {
+                if (notRecorded) {
+                    return Stretch(from, to, StretchLabel.DOUBTFUL, DoubtReason.NOT_RECORDED, gap = gap)
+                }
                 val label = if (gap) StretchLabel.UNOBSERVED else StretchLabel.ON_FOOT
                 return Stretch(from, to, label, gap = gap)
             }
@@ -237,6 +250,7 @@ object StretchJudge {
                 gap = gap,
                 declared = declared,
                 stepLengthMeters = stepLength,
+                notRecorded = notRecorded,
             )
             val phone = verdict(steps.stepsBetween(StepSource.PHONE, a, b))
             // The watch can only help: it is asked only when the phone's own

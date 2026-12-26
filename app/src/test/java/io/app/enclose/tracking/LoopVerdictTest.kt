@@ -228,6 +228,18 @@ class LoopVerdictTest {
         assertEquals(route.verdict(atStart = false).claim().endIndex, end)
     }
 
+    @Test
+    fun `hours nobody recorded don't make a drive look like walking pace`() {
+        val hours = 3 * 3_600_000L
+        // Left to the clock alone, 1.5 km in three hours is a stroll.
+        gapLoop(hours, cadenceAcross = null).verdict().claim()
+
+        val resumed = gapLoop(hours, cadenceAcross = null, motion = MotionEvidence.NOT_RECORDED).verdict().kept()
+        assertEquals(UnclaimedReason.TOO_MUCH_BRIDGED, resumed.reason)
+        // Steps the watch or the phone did count across it still vouch for it.
+        gapLoop(hours, cadenceAcross = 0.2, motion = MotionEvidence.NOT_RECORDED).verdict().claim()
+    }
+
     // --- helpers -------------------------------------------------------------
 
     /** A square loop of about ten thousand steps, four minutes of it read as a vehicle. */
@@ -248,11 +260,11 @@ class LoopVerdictTest {
      * with one straight line nobody observed. [cadenceAcross] is the phone's
      * count across the gap, or null for none at all.
      */
-    private fun gapLoop(gapMs: Long, cadenceAcross: Double?): Route {
+    private fun gapLoop(gapMs: Long, cadenceAcross: Double?, motion: MotionEvidence? = null): Route {
         val top = north(ATHENS, 1_000.0)
         return Route()
             .to(top)
-            .gap(east(top, 1_500.0), gapMs, cadenceAcross)
+            .gap(east(top, 1_500.0), gapMs, cadenceAcross, motion)
             .to(east(ATHENS, 1_500.0))
             .to(ATHENS)
     }
@@ -287,11 +299,11 @@ class LoopVerdictTest {
         }
 
         /** Nothing recorded for [ms], then a fix at [target]. */
-        fun gap(target: LatLng, ms: Long, cadence: Double?) = apply {
+        fun gap(target: LatLng, ms: Long, cadence: Double?, motion: MotionEvidence? = null) = apply {
             val began = t
             path += target
             t += ms
-            track += TrackPoint(atEpochMs = t, afterGap = true)
+            track += TrackPoint(atEpochMs = t, afterGap = true, motion = motion)
             count(began, cadence)
         }
 

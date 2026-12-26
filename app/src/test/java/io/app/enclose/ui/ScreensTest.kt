@@ -132,6 +132,33 @@ class ScreensTest : AppTest() {
         assertEquals(listOf("claim", "save", "keep", "discard"), pressed)
     }
 
+    // --- A walk the phone died on
+
+    @Test
+    @Config(qualifiers = "w320dp-h480dp")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `the unfinished walk is described, and every choice does its own thing`() {
+        val pressed = mutableListOf<String>()
+        val walk = UnfinishedWalk(1L, System.currentTimeMillis(), distanceMeters = 1_240.0, ActivityType.RUN)
+        show {
+            UnfinishedWalkDialog(
+                walk, onResume = { pressed += "resume" }, onSave = { pressed += "save" }, onDismiss = { pressed += "later" },
+            )
+        }
+        compose.onNodeWithText(text(R.string.unfinished_title_run)).assertExists()
+        compose.onNodeWithText(
+            text(
+                R.string.unfinished_body,
+                app.resources.formatDistance(1_240.0),
+                app.resources.formatRelativeDay(walk.lastRecordedAtEpochMs),
+            ),
+        ).assertExists()
+        for (id in listOf(R.string.unfinished_resume_run, R.string.stop_save, R.string.unfinished_later)) {
+            compose.onNodeWithText(text(id)).assertIsDisplayed().performClick()
+        }
+        assertEquals(listOf("resume", "save", "later"), pressed)
+    }
+
     // --- The panel, in every state it can be in
 
     @Test
