@@ -1,0 +1,37 @@
+# Dependency updates, opened as pull requests that CI's `check` job builds and
+# tests. Every merge to master makes a release (see workflows/ci.yml), so small
+# updates arrive together rather than one pull request each.
+version: 2
+updates:
+  # gradle/libs.versions.toml and the build scripts: :app, :wear and :watchlink.
+  - package-ecosystem: gradle
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      # Built against each other: one without the other can fail to compile.
+      kotlin:
+        patterns:
+          - "org.jetbrains.kotlin*"
+          - "com.google.devtools.ksp*"
+      # Everything else that shouldn't break anything. A major version is left
+      # out, so it gets a pull request of its own.
+      minor-and-patch:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "org.jetbrains.kotlin*"
+          - "com.google.devtools.ksp*"
+        update-types:
+          - minor
+          - patch
+
+  # The actions used in .github/workflows.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns:
+          - "*"
