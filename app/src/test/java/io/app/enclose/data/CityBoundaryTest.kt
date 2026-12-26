@@ -1,6 +1,7 @@
 package io.app.enclose.data
 
 import io.app.enclose.export.Json
+import io.app.enclose.export.asObject
 import io.app.enclose.geo.LatLng
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,7 +20,7 @@ class CityBoundaryTest {
     @Test
     fun `a polygon is read as lat-lng with the closing point dropped`() {
         val outline = CityBoundary.parseGeometry(
-            Json.parse("""{"type":"Polygon","coordinates":[[[23.0,37.0],[23.1,37.0],[23.1,37.1],[23.0,37.0]]]}""") as Map<String, Any?>,
+            Json.parse("""{"type":"Polygon","coordinates":[[[23.0,37.0],[23.1,37.0],[23.1,37.1],[23.0,37.0]]]}""").asObject(),
         )
 
         assertNotNull(outline)
@@ -34,7 +35,7 @@ class CityBoundaryTest {
                   [[[0,0],[10,0],[10,10],[0,10],[0,0]],[[2,2],[3,2],[3,3],[2,2]]],
                   [[[20,20],[21,20],[21,21],[20,20]]]
                 ]}""",
-            ) as Map<String, Any?>,
+            ).asObject(),
         )!!
 
         assertEquals(2, outline.size)

@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Run and interpret this repo's local checks — build, unit tests, and Android lint — including the known-failing lint baseline, so pre-existing errors are not mistaken for regressions and not "fixed" by accident. Use after any code change and before reporting work as complete.
+description: Run and interpret this repo's local checks — build, unit tests, and Android lint — and what to do about a lint error. Use after any code change and before reporting work as complete.
 ---
 
 # Verifying a change
@@ -19,41 +19,24 @@ grep -h "<testsuite " app/build/test-results/testDebugUnitTest/*.xml |
   sed -E 's/.*name="([^"]+)".*tests="([0-9]+)".*failures="([0-9]+)".*/\1: \2 tests, \3 failures/'
 ```
 
-## Lint fails on this repo by design — read before reacting
+## Lint
 
-`./gradlew lint` **exits non-zero and always has.** The baseline as of database
-v8 is **3 errors, 31 warnings**, and all three errors are the same pre-existing
-`MissingPermission` issue:
-
-| File | Issue |
-|---|---|
-| `tracking/ActivityMonitor.kt` (×2) | `MissingPermission` |
-| `ui/EncloseMap.kt` | `MissingPermission` |
-
-If you see exactly those three, **you introduced nothing — move on.** Do not
-"fix" them as a side quest; they are untouched legacy and outside the scope of
-whatever you are doing.
-
-Compare by **file and issue id, not line number** — line numbers drift with every
-edit:
+`./gradlew lintDebug` ends in `BUILD SUCCESSFUL` with **0 errors**, in `:app` and
+`:wear` both. An error is yours, so read it rather than looking for a baseline:
 
 ```bash
-grep -E "^/home.*Error:" \
-  app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt |
-  sed -E 's|.*/(app/src/[^:]+):[0-9]+: Error:.*\[([A-Za-z]+)\]|\1 [\2]|' | sort
+grep -h "Error:" */build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt
 ```
 
-A **fourth** error, or an error in a file you edited, is yours. The usual cause
-is calling a permission-gated API where lint can't see the check — if the check
-is genuinely there (and wrapped in `runCatching` for the revoke-mid-flight race),
-`@Suppress("MissingPermission")` with a comment saying *why* is the honest fix.
-That is what `LocationService.requestUpdates()` does.
+The usual one is `MissingPermission`: a permission-gated API called where lint
+can't see the check. If the check is genuinely there (and wrapped in
+`runCatching` for the revoke-mid-flight race), `@Suppress("MissingPermission")`
+on the smallest function that holds the call, with a comment saying *why*, is the
+honest fix. That is what `LocationService.requestUpdates()` and `ActivityMonitor`
+do. Never put it on a whole screen, where it would hide the next real one.
 
-Worth knowing: the project has no ktlint or detekt, and no lint baseline file.
-Adding `lint { baseline = file("lint-baseline.xml") }` to `app/build.gradle.kts`
-would make lint pass cleanly and turn any new error into a real signal — a good
-idea, but it is a build-config change, so propose it rather than doing it in
-passing.
+The 40 or so warnings, mostly newer library versions, are not errors and don't
+fail the build. The project has no ktlint or detekt, and no lint baseline file.
 
 ## Notes
 

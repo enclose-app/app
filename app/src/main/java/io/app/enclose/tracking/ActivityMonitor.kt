@@ -41,6 +41,9 @@ object ActivityMonitor {
         ) == PackageManager.PERMISSION_GRANTED
 
     /** Begin classifying. Safe to call repeatedly; a no-op without permission. */
+    // Lint can't follow the check into hasPermission(), and the runCatching
+    // covers the permission being revoked in between.
+    @Suppress("MissingPermission")
     fun start(context: Context) {
         if (running || !hasPermission(context)) return
         running = runCatching {
@@ -49,6 +52,9 @@ object ActivityMonitor {
         }.isSuccess
     }
 
+    // Only runs after a start() that had permission. If that has been revoked
+    // since, the runCatching covers it and there are no updates left to remove.
+    @Suppress("MissingPermission")
     fun stop(context: Context) {
         if (!running) return
         running = false

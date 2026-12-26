@@ -387,11 +387,7 @@ fun EncloseMap(
             // Cancel the location component's animators before tearing down the
             // map; otherwise a pending frame can touch an invalidated style and
             // crash on the main thread.
-            runCatching {
-                controller.map?.locationComponent
-                    ?.takeIf { it.isLocationComponentActivated }
-                    ?.let { it.isLocationComponentEnabled = false }
-            }
+            controller.map?.let(::disableLocation)
             controller.map = null
             controller.isStyleLoaded = false
             controller.canLocate = false
@@ -811,6 +807,16 @@ private fun ensureMilestoneImages(
     }
     overlays.registeredMilestones = upTo
     overlays.milestoneColors = colors
+}
+
+/** Turn the location puck off, if it was ever on. Never throws. */
+@SuppressLint("MissingPermission") // Switching it off reads no position.
+private fun disableLocation(map: MapLibreMap) {
+    runCatching {
+        map.locationComponent
+            .takeIf { it.isLocationComponentActivated }
+            ?.let { it.isLocationComponentEnabled = false }
+    }
 }
 
 @SuppressLint("MissingPermission") // Caller guards on hasLocationPermission.

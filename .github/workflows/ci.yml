@@ -37,11 +37,22 @@ jobs:
           JSON
           fi
 
+      # coverageSummary measures :app's unit tests as they run and puts the
+      # figures on the run's summary page; the HTML report is in `reports`.
       - name: Unit tests and debug build
-        run: ./gradlew testDebugUnitTest :watchlink:test assembleDebug
+        run: ./gradlew testDebugUnitTest :watchlink:test :app:coverageSummary assembleDebug
 
-      # Lint fails on this repo by design (3 pre-existing MissingPermission
-      # errors, see CLAUDE.md), so it reports rather than gates.
+      - name: Keep the coverage figures
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: app/build/coverage
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # Expected to pass with 0 errors (see CLAUDE.md). It reports rather than
+      # gates: a lint error shows on this step but doesn't hold up a release.
       - name: Lint
         run: ./gradlew lintDebug
         continue-on-error: true
@@ -107,3 +118,30 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "v${{ steps.bump.outputs.name }}" --generate-notes --title "v${{ steps.bump.outputs.name }}"
+
+  # The README's coverage badge, from master's figures, drawn onto the `badges`
+  # branch. Apart from `release`, and a failure here only warns: a badge must
+  # never hold up a version.
+  badge:
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: badge
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          name: coverage
+          path: coverage
+
+      - name: Publish the coverage badge
+        if: hashFiles('coverage/percent.txt') != ''
+        continue-on-error: true
+        run: .github/scripts/publish-coverage-badge.sh coverage

@@ -1,3 +1,5 @@
+[![coverage](../../blob/badges/coverage.svg?raw=true)](../../actions/workflows/ci.yml)
+
 Enclose records a walking route. The user presses Start, walks a loop on foot, and the app draws the path. When the loop closes, they claim the area inside it.
 
 Why it must start immediately. The recording is the walk. If the start is delayed, the first part of the route is missing, and the path no longer begins where the user began. The loop is a closed shape it only works if the start point and the end point meet. A missing start means there is no loop to close, and the walk cannot be claimed.

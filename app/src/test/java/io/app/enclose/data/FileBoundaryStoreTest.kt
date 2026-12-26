@@ -58,7 +58,7 @@ class FileBoundaryStoreTest {
 
         assertEquals(0L, read.fetchedAt)
         assertEquals(outline.polygons, read.outline!!.polygons)
-        assertNull(read.outline!!.placeId)
+        assertNull(read.outline.placeId)
     }
 
     @Test

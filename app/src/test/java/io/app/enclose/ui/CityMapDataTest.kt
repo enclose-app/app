@@ -72,7 +72,7 @@ class CityMapDataTest {
         val data = of(claims, outline)
 
         assertEquals(2, data.coverage!!.territoryCount)
-        assertEquals("Strovolos", data.coverage!!.city)
+        assertEquals("Strovolos", data.coverage.city)
     }
 
     @Test

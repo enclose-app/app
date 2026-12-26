@@ -23,6 +23,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
@@ -33,7 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.wear.compose.foundation.rememberActiveFocusRequester
+import androidx.wear.compose.foundation.requestFocusOnHierarchyActive
 import androidx.wear.compose.foundation.rotary.RotaryScrollableDefaults
 import androidx.wear.compose.foundation.rotary.rotaryScrollable
 import androidx.wear.compose.material3.AppScaffold
@@ -110,9 +111,13 @@ fun WalkScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    // The crown goes to whatever is focused, so this asks for it
+                    // while the screen is showing. Has to come before the
+                    // rotaryScrollable it focuses.
+                    .requestFocusOnHierarchyActive()
                     .rotaryScrollable(
                         behavior = RotaryScrollableDefaults.behavior(scroll),
-                        focusRequester = rememberActiveFocusRequester(),
+                        focusRequester = remember { FocusRequester() },
                     )
                     .verticalScroll(scroll)
                     .padding(roundSafeInset()),
