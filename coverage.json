@@ -1,0 +1,8 @@
+{
+  "branch": { "covered": 1731, "total": 4850 },
+  "class": { "covered": 147, "total": 422 },
+  "complexity": { "covered": 1441, "total": 4702 },
+  "instruction": { "covered": 22133, "total": 92426 },
+  "line": { "covered": 2794, "total": 11423 },
+  "method": { "covered": 733, "total": 2373 }
+}
