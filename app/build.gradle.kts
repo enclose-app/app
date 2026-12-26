@@ -11,7 +11,9 @@ import java.util.Locale
 android {
     namespace = "io.app.enclose"
     compileSdk {
-        version = release(37)
+        version = release(37) {
+            minorApiLevel = 2
+        }
     }
 
     defaultConfig {

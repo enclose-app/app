@@ -8,7 +8,9 @@ plugins {
 android {
     namespace = "io.app.enclose.wear"
     compileSdk {
-        version = release(37)
+        version = release(37) {
+            minorApiLevel = 2
+        }
     }
 
     defaultConfig {
